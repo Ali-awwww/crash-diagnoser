@@ -52,16 +52,16 @@ class MainActivity : ComponentActivity() {
                 val shizukuReady by viewModel.shizukuReady.collectAsState()
                 val isMonitoring by viewModel.isMonitoring.collectAsState()
                 val allCrashes by viewModel.allCrashes.collectAsState(initial = emptyList())
+                val updateInfo by viewModel.updateInfo.collectAsState()
                 val manualCheckResult by viewModel.manualCheckResult.collectAsState()
 
-                var currentTab by remember { mutableStateOf(0) } // 0: Apps, 1: All Crashes, 2: Settings
+                var currentTab by remember { mutableStateOf(0) }
                 var selectedAppPkg by remember { mutableStateOf<String?>(null) }
                 var selectedAppLabel by remember { mutableStateOf("") }
                 var selectedCrashId by remember { mutableStateOf<Long?>(null) }
                 val context = LocalContext.current
                 var selectedCrashObj by remember { mutableStateOf<CrashEntity?>(null) }
 
-                // Automatically re-check Shizuku status on resume
                 DisposableEffect(Unit) {
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                         if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity() {
                                             if (isMonitoring) viewModel.stopMonitoring(context)
                                             else viewModel.startMonitoringForApp(context, selectedAppPkg!!)
                                         },
+                                        onScanLast5Mins = { viewModel.scanLast5Mins(context) },
                                         onCrashClick = { id -> selectedCrashId = id },
                                         onBack = {
                                             viewModel.stopMonitoring(context)
@@ -205,6 +206,8 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     when (currentTab) {
                                         0 -> AppSelectionScreen(
+                                            updateInfo = updateInfo,
+                                            onDismissUpdate = { viewModel.dismissUpdateToday(context) },
                                             onAppSelected = { pkg, label ->
                                                 selectedAppPkg = pkg
                                                 selectedAppLabel = label
