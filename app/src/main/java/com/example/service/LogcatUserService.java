@@ -65,6 +65,32 @@ public class LogcatUserService extends ILogcatService.Stub {
         stopStreamingInternal();
     }
 
+    @Override
+    public void scanLast5Mins() {
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        exec.execute(() -> {
+            try {
+                Process proc = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-v", "threadtime", "-t", "5m"});
+                BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
+                String line;
+                List<String> batch = new ArrayList<>(50);
+                while ((line = reader.readLine()) != null) {
+                    batch.add(line);
+                    if (batch.size() >= 50) {
+                        dispatchBatch(new ArrayList<>(batch));
+                        batch.clear();
+                    }
+                }
+                if (!batch.isEmpty()) {
+                    dispatchBatch(new ArrayList<>(batch));
+                }
+                proc.destroy();
+            } catch (Exception e) {
+                Log.e(TAG, "Error scanning last 5 mins in userService", e);
+            }
+        });
+    }
+
     private synchronized void stopStreamingInternal() {
         isRunning.set(false);
         if (logcatProcess != null) {
