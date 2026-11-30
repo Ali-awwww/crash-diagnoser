@@ -16,15 +16,38 @@ class LogcatParser {
     private var currentExceptionType = ""
     private var currentExceptionMessage = ""
     private var deepestCausedByExc = ""
+    private var lastLineTime = 0L
 
     fun feedLine(line: String): ParsedCrash? {
-        // S6: Native crash check (tag DEBUG or sigsegv)
+        val now = System.currentTimeMillis()
+
+        // Check 2-second timeout on open blocks
+        if ((inFatalBlock || inNativeBlock) && now - lastLineTime > 2000) {
+            val flushed = flush()
+            if (flushed != null) {
+                feedLineInternal(line, now)
+                return flushed
+            }
+        }
+
+        return feedLineInternal(line, now)
+    }
+
+    private fun feedLineInternal(line: String, now: Long): ParsedCrash? {
+        lastLineTime = now
+
         if (line.contains("*** *** ***") || line.contains("SIGSEGV") || line.contains("SIGABRT") || line.contains("SIGBUS")) {
             if (!inNativeBlock) {
+                val pending = if (inFatalBlock) flushFatal() else null
                 inNativeBlock = true
                 currentBlockLines.clear()
+                currentBlockLines.add(line)
+                currentPkg = ""
+                if (pending != null) return pending
+            } else {
+                currentBlockLines.add(line)
             }
-            currentBlockLines.add(line)
+            // Check package name if present on this line
             if (line.contains(">>>") && line.contains("<<<")) {
                 val match = Regex(">>>\\s*(.*?)\\s*<<<").find(line)
                 if (match != null) {
@@ -36,25 +59,19 @@ class LogcatParser {
 
         if (inNativeBlock) {
             currentBlockLines.add(line)
+            // Check package name anywhere inside native block lines (e.g. pid: ..., name: ... >>> package <<<)
+            if (currentPkg.isEmpty() && line.contains(">>>") && line.contains("<<<")) {
+                val match = Regex(">>>\\s*(.*?)\\s*<<<").find(line)
+                if (match != null) {
+                    currentPkg = match.groupValues[1]
+                }
+            }
             if (line.isBlank() || currentBlockLines.size >= 200) {
-                val raw = currentBlockLines.joinToString("\n")
-                inNativeBlock = false
-                val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.native.app"
-                currentPkg = ""
-                val crash = ParsedCrash(
-                    packageName = pkg,
-                    signal = "NATIVE",
-                    exceptionType = "NativeCrash (SIGSEGV/SIGABRT)",
-                    exceptionMessage = "Native crash detected",
-                    rawLog = raw.take(32768)
-                )
-                currentBlockLines.clear()
-                return crash
+                return flushNative()
             }
             return null
         }
 
-        // S5: ActivityManager has died
         if (line.contains("ActivityManager") && line.contains("has died")) {
             val match = Regex("Process\\s+([a-zA-Z0-9_.]+)\\s*\\(pid\\s+\\d+\\)\\s+has died").find(line)
             if (match != null) {
@@ -69,8 +86,8 @@ class LogcatParser {
             }
         }
 
-        // S1: Java FATAL EXCEPTION
         if (line.contains("AndroidRuntime") && (line.contains("FATAL EXCEPTION") || line.contains("Fatal exception"))) {
+            val pending = if (inNativeBlock) flushNative() else (if (inFatalBlock) flushFatal() else null)
             inFatalBlock = true
             currentBlockLines.clear()
             currentBlockLines.add(line)
@@ -78,13 +95,12 @@ class LogcatParser {
             currentExceptionType = ""
             currentExceptionMessage = ""
             deepestCausedByExc = ""
-            return null
+            return pending
         }
 
         if (inFatalBlock) {
             currentBlockLines.add(line)
 
-            // S2: Process: <package>
             if (line.contains("Process:")) {
                 val match = Regex("Process:\\s*([a-zA-Z0-9_.]+)").find(line)
                 if (match != null) {
@@ -92,7 +108,6 @@ class LogcatParser {
                 }
             }
 
-            // S3: ExceptionClass: message or Caused by
             if (line.contains("Caused by:") || line.contains("Exception") || line.contains("Error")) {
                 val excMatch = Regex("([a-zA-Z0-9_.]+(?:Exception|Error)):\\s*(.*)").find(line)
                 if (excMatch != null) {
@@ -109,24 +124,53 @@ class LogcatParser {
                 }
             }
 
-            // S4: End of block (blank line or max 200 lines or timeout)
             if (line.isBlank() || currentBlockLines.size >= 200) {
-                inFatalBlock = false
-                val raw = currentBlockLines.joinToString("\n")
-                val finalExc = if (deepestCausedByExc.isNotBlank()) deepestCausedByExc else (if (currentExceptionType.isNotBlank()) currentExceptionType else "RuntimeException")
-                val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.app"
-                currentBlockLines.clear()
-
-                return ParsedCrash(
-                    packageName = pkg,
-                    signal = "FATAL_EXC",
-                    exceptionType = finalExc,
-                    exceptionMessage = currentExceptionMessage.ifBlank { "Fatal exception occurred" },
-                    rawLog = raw.take(32768)
-                )
+                return flushFatal()
             }
         }
 
         return null
+    }
+
+    fun checkTimeout(): ParsedCrash? {
+        val now = System.currentTimeMillis()
+        if ((inFatalBlock || inNativeBlock) && now - lastLineTime > 2000) {
+            return flush()
+        }
+        return null
+    }
+
+    fun flush(): ParsedCrash? {
+        return if (inNativeBlock) flushNative() else if (inFatalBlock) flushFatal() else null
+    }
+
+    private fun flushFatal(): ParsedCrash {
+        inFatalBlock = false
+        val raw = currentBlockLines.joinToString("\n")
+        val finalExc = if (deepestCausedByExc.isNotBlank()) deepestCausedByExc else (if (currentExceptionType.isNotBlank()) currentExceptionType else "RuntimeException")
+        val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.app"
+        currentBlockLines.clear()
+        return ParsedCrash(
+            packageName = pkg,
+            signal = "FATAL_EXC",
+            exceptionType = finalExc,
+            exceptionMessage = currentExceptionMessage.ifBlank { "Fatal exception occurred" },
+            rawLog = raw.take(32768)
+        )
+    }
+
+    private fun flushNative(): ParsedCrash {
+        inNativeBlock = false
+        val raw = currentBlockLines.joinToString("\n")
+        val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.native.app"
+        currentPkg = ""
+        currentBlockLines.clear()
+        return ParsedCrash(
+            packageName = pkg,
+            signal = "NATIVE",
+            exceptionType = "NativeCrash (SIGSEGV/SIGABRT)",
+            exceptionMessage = "Native crash detected",
+            rawLog = raw.take(32768)
+        )
     }
 }
