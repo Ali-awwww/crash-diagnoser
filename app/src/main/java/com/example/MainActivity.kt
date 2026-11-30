@@ -1,0 +1,159 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.CrashDatabase
+import com.example.data.CrashEntity
+import com.example.ui.MainViewModel
+import com.example.ui.screens.*
+import com.example.ui.theme.CrashDiagnoserTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        setContent {
+            CrashDiagnoserTheme {
+                val viewModel: MainViewModel = viewModel()
+                val shizukuReady by viewModel.shizukuReady.collectAsState()
+                val isMonitoring by viewModel.isMonitoring.collectAsState()
+                val shizukuUid by viewModel.shizukuUid.collectAsState()
+                val latestCrash by viewModel.latestCrash.collectAsState(initial = null)
+                val allCrashes by viewModel.allCrashes.collectAsState(initial = emptyList())
+                val updateInfo by viewModel.updateInfo.collectAsState()
+
+                var currentTab by remember { mutableStateOf(0) }
+                var selectedCrashId by remember { mutableStateOf<Long?>(null) }
+                val context = LocalContext.current
+                var selectedCrashObj by remember { mutableStateOf<CrashEntity?>(null) }
+
+                LaunchedEffect(intent) {
+                    val action = intent?.action
+                    val crashId = intent?.getLongExtra("CRASH_ID", -1L) ?: -1L
+                    if (action == "ACTION_CRASH_DETAIL" && crashId != -1L) {
+                        val db = CrashDatabase.getDatabase(context)
+                        val crash = db.crashDao().getCrashById(crashId)
+                        if (crash != null) {
+                            selectedCrashObj = crash
+                        }
+                    }
+                }
+
+                LaunchedEffect(selectedCrashId) {
+                    if (selectedCrashId != null) {
+                        val db = CrashDatabase.getDatabase(context)
+                        selectedCrashObj = db.crashDao().getCrashById(selectedCrashId!!)
+                    }
+                }
+
+                if (!shizukuReady) {
+                    ShizukuSetupScreen(
+                        onCheckAgain = {
+                            viewModel.checkShizukuStatus()
+                        }
+                    )
+                } else {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        bottomBar = {
+                            if (selectedCrashObj == null) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface
+                                ) {
+                                    NavigationBarItem(
+                                        selected = currentTab == 0,
+                                        onClick = { currentTab = 0 },
+                                        icon = { Icon(Icons.Default.Home, contentDescription = "الرئيسية") },
+                                        label = { Text("الرئيسية") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentTab == 1,
+                                        onClick = { currentTab = 1 },
+                                        icon = { Icon(Icons.Default.BugReport, contentDescription = "الكراشات") },
+                                        label = { Text("الكراشات") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentTab == 2,
+                                        onClick = { currentTab = 2 },
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = "الإعدادات") },
+                                        label = { Text("الإعدادات") }
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(modifier = Modifier.padding(innerPadding)) {
+                            if (selectedCrashObj != null) {
+                                CrashDetailScreen(
+                                    crash = selectedCrashObj!!,
+                                    onDelete = {
+                                        viewModel.deleteCrash(selectedCrashObj!!.id)
+                                        selectedCrashObj = null
+                                        selectedCrashId = null
+                                    },
+                                    onBack = {
+                                        selectedCrashObj = null
+                                        selectedCrashId = null
+                                    }
+                                )
+                            } else {
+                                when (currentTab) {
+                                    0 -> HomeScreen(
+                                        isMonitoring = isMonitoring,
+                                        shizukuUid = shizukuUid,
+                                        latestCrash = latestCrash,
+                                        updateInfo = updateInfo,
+                                        onToggleMonitoring = {
+                                            if (isMonitoring) viewModel.stopMonitoring(context)
+                                            else viewModel.startMonitoring(context)
+                                        },
+                                        onScanLast5Mins = { viewModel.scanLast5Mins(context) },
+                                        onCrashClick = { id -> selectedCrashId = id },
+                                        onDismissUpdate = { viewModel.dismissUpdateToday(context) }
+                                    )
+                                    1 -> CrashesScreen(
+                                        crashes = allCrashes,
+                                        onCrashClick = { id -> selectedCrashId = id }
+                                    )
+                                    2 -> SettingsScreen(
+                                        onClearCrashes = { viewModel.clearAllCrashes() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
