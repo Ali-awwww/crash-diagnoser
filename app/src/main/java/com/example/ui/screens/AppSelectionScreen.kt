@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.UpdateChecker
+import com.example.ui.components.UpdateBanner
 import com.example.ui.theme.*
 
 data class AppInfoItem(
@@ -31,6 +33,8 @@ data class AppInfoItem(
 
 @Composable
 fun AppSelectionScreen(
+    updateInfo: UpdateChecker.UpdateInfo?,
+    onDismissUpdate: () -> Unit,
     onAppSelected: (String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -63,6 +67,11 @@ fun AppSelectionScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
+        if (updateInfo != null) {
+            UpdateBanner(updateInfo = updateInfo, onDismiss = onDismissUpdate)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
         Text(
             text = "اختر تطبيقاً للمراقبة والتشخيص",
             color = CyberPrimary,
