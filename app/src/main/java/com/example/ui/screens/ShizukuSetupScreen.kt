@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.service.ShizukuManager
 import com.example.ui.theme.CyberPrimary
 import com.example.ui.theme.CyberSurface
 import com.example.ui.theme.CyberTextPrimary
@@ -68,6 +69,7 @@ fun ShizukuSetupScreen(onCheckAgain: () -> Unit) {
             Spacer(modifier = Modifier.height(32.dp))
             Button(
                 onClick = {
+                    ShizukuManager.requestPermission(1001)
                     val intent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
                     if (intent != null) {
                         context.startActivity(intent)
@@ -83,7 +85,7 @@ fun ShizukuSetupScreen(onCheckAgain: () -> Unit) {
                 colors = ButtonDefaults.buttonColors(containerColor = CyberPrimary)
             ) {
                 Text(
-                    text = "فتح Shizuku",
+                    text = "فتح Shizuku وطلب الإذن",
                     color = CyberSurface,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
