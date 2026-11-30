@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CrashDatabase
 import com.example.data.CrashEntity
+import com.example.data.PreferencesManager
 import com.example.data.UpdateChecker
 import com.example.service.MonitorService
 import com.example.service.ShizukuManager
@@ -20,7 +21,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allCrashes = dao.getAllCrashes()
     val latestCrash = dao.getLatestCrash()
 
-    private val _isMonitoring = MutableStateFlow(true)
+    private val _isMonitoring = MutableStateFlow(false)
     val isMonitoring: StateFlow<Boolean> = _isMonitoring.asStateFlow()
 
     private val _shizukuReady = MutableStateFlow(false)
@@ -32,9 +33,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateInfo = MutableStateFlow<UpdateChecker.UpdateInfo?>(null)
     val updateInfo: StateFlow<UpdateChecker.UpdateInfo?> = _updateInfo.asStateFlow()
 
+    private val _manualCheckResult = MutableStateFlow<String?>(null)
+    val manualCheckResult: StateFlow<String?> = _manualCheckResult.asStateFlow()
+
     init {
         checkShizukuStatus()
-        checkForUpdates()
+        checkForUpdates(false)
+        checkAutoStart(application)
     }
 
     fun checkShizukuStatus() {
@@ -43,8 +48,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _shizukuUid.value = ShizukuManager.getUid()
     }
 
+    private fun checkAutoStart(context: Context) {
+        if (PreferencesManager.isAutoStartEnabled(context) && ShizukuManager.isShizukuReady()) {
+            startMonitoring(context)
+        }
+    }
+
     fun startMonitoring(context: Context) {
-        if (_shizukuReady.value) {
+        if (ShizukuManager.isShizukuReady()) {
             MonitorService.start(context)
             _isMonitoring.value = true
         }
@@ -71,15 +82,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun checkForUpdates() {
+    private fun checkForUpdates(forceManual: Boolean) {
         viewModelScope.launch {
-            val update = UpdateChecker.checkForUpdate(getApplication())
+            val update = UpdateChecker.checkForUpdate(getApplication(), forceManual)
             _updateInfo.value = update
+            if (forceManual) {
+                if (update != null) {
+                    _manualCheckResult.value = "يوجد تحديث جديد: v${update.version}"
+                } else {
+                    _manualCheckResult.value = "أنت على أحدث إصدار (v1.0.1)"
+                }
+            }
         }
     }
 
+    fun checkManualUpdate() {
+        checkForUpdates(true)
+    }
+
+    fun clearManualCheckResult() {
+        _manualCheckResult.value = null
+    }
+
     fun dismissUpdateToday(context: Context) {
-        UpdateChecker.dismissToday(context)
         _updateInfo.value = null
     }
 }
