@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -46,20 +47,23 @@ fun AppSelectionScreen(
     LaunchedEffect(Unit) {
         val pm = context.packageManager
         val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        val list = installed.map { ai ->
-            AppInfoItem(
-                appName = pm.getApplicationLabel(ai).toString(),
-                packageName = ai.packageName,
-                icon = try { pm.getApplicationIcon(ai) } catch (e: Exception) { null }
-            )
-        }.sortedBy { it.appName }
+        val list = installed
+            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+            .map { ai ->
+                AppInfoItem(
+                    appName = pm.getApplicationLabel(ai).toString(),
+                    packageName = ai.packageName,
+                    icon = try { pm.getApplicationIcon(ai) } catch (e: Exception) { null }
+                )
+            }.sortedBy { it.appName }
         appsList = list
         isLoading = false
     }
 
+    val query = searchQuery.trim()
     val filteredApps = appsList.filter {
-        it.appName.contains(searchQuery, ignoreCase = true) ||
-                it.packageName.contains(searchQuery, ignoreCase = true)
+        it.appName.contains(query, ignoreCase = true) ||
+                it.packageName.contains(query, ignoreCase = true)
     }
 
     Column(
