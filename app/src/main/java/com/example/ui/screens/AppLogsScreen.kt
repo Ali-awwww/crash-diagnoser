@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,7 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -16,7 +17,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CrashEntity
 import com.example.engine.DiagnosisEngine
+import com.example.service.LogActivityTracker
 import com.example.ui.theme.*
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,6 +33,17 @@ fun AppLogsScreen(
     onBack: () -> Unit
 ) {
     val appCrashes = crashes.filter { it.packageName == packageName }
+    val lastLogTime by LogActivityTracker.lastLogTime.collectAsState()
+    var currentTime by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            currentTime = System.currentTimeMillis()
+        }
+    }
+
+    val isReceivingLogs = isMonitoring && (currentTime - lastLogTime < 10000)
 
     Scaffold(
         topBar = {
@@ -70,15 +84,26 @@ fun AppLogsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(
+                                        color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
+                                        shape = RoundedCornerShape(50)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isReceivingLogs) "تصل السجلات" else "لا تصل سجلات",
+                                color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (isMonitoring) "المراقبة نشطة لهذا التطبيق" else "المراقبة متوقفة",
-                            color = if (isMonitoring) CyberSuccess else CyberTextSecondary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "نلتقط أعطال هذا التطبيق حصرياً",
                             color = CyberTextSecondary,
                             fontSize = 12.sp
                         )
