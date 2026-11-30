@@ -15,17 +15,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PreferencesManager
 import com.example.ui.theme.*
 
 @Composable
 fun SettingsScreen(
-    onClearCrashes: () -> Unit
+    onClearCrashes: () -> Unit,
+    onCheckManualUpdate: () -> Unit,
+    manualCheckResult: String?
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var showClearDialog by remember { mutableStateOf(false) }
-    var autoStart by remember { mutableStateOf(true) }
-    var notifyCrash by remember { mutableStateOf(true) }
+    var autoStart by remember { mutableStateOf(PreferencesManager.isAutoStartEnabled(context)) }
+    var notifyCrash by remember { mutableStateOf(PreferencesManager.isNotifyCrashEnabled(context)) }
+
+    LaunchedEffect(manualCheckResult) {
+        if (manualCheckResult != null) {
+            Toast.makeText(context, manualCheckResult, Toast.LENGTH_LONG).show()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -55,7 +64,10 @@ fun SettingsScreen(
                     Text(text = "بدء المراقبة تلقائياً عند الإقلاع", color = CyberTextPrimary, fontSize = 15.sp)
                     Switch(
                         checked = autoStart,
-                        onCheckedChange = { autoStart = it },
+                        onCheckedChange = {
+                            autoStart = it
+                            PreferencesManager.setAutoStartEnabled(context, it)
+                        },
                         colors = SwitchDefaults.colors(checkedThumbColor = CyberPrimary)
                     )
                 }
@@ -68,7 +80,10 @@ fun SettingsScreen(
                     Text(text = "الإشعار عند كل كراش", color = CyberTextPrimary, fontSize = 15.sp)
                     Switch(
                         checked = notifyCrash,
-                        onCheckedChange = { notifyCrash = it },
+                        onCheckedChange = {
+                            notifyCrash = it
+                            PreferencesManager.setNotifyCrashEnabled(context, it)
+                        },
                         colors = SwitchDefaults.colors(checkedThumbColor = CyberPrimary)
                     )
                 }
@@ -116,9 +131,7 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(
-                    onClick = {
-                        Toast.makeText(context, "أنت على أحدث إصدار (v1.0)", Toast.LENGTH_SHORT).show()
-                    },
+                    onClick = onCheckManualUpdate,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -161,7 +174,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = "مشخّص الكراش (Crash Diagnoser)", color = CyberTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = "الإصدار 1.0 (v1)", color = CyberTextSecondary, fontSize = 13.sp)
+                Text(text = "الإصدار 1.0.1 (v2)", color = CyberTextSecondary, fontSize = 13.sp)
             }
         }
     }
