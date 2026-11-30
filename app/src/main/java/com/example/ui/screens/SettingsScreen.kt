@@ -174,7 +174,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = "مشخّص الكراش (Crash Diagnoser)", color = CyberTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = "الإصدار 1.0.1 (v2)", color = CyberTextSecondary, fontSize = 13.sp)
+                Text(text = "الإصدار 1.0.2 (v3)", color = CyberTextSecondary, fontSize = 13.sp)
             }
         }
     }
