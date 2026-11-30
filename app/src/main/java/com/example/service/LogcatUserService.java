@@ -29,6 +29,8 @@ public class LogcatUserService extends ILogcatService.Stub {
     private String targetPackage = null;
     private final Set<String> activePids = new HashSet<>();
     private final RemoteCallbackList<ILogLinesCallback> callbacks = new RemoteCallbackList<>();
+    private final List<String> liveBatch = new ArrayList<>();
+    private ScheduledExecutorService flushService;
 
     public LogcatUserService(Context context) {
         this.context = context;
@@ -77,13 +79,29 @@ public class LogcatUserService extends ILogcatService.Stub {
         pidCheckerService = Executors.newSingleThreadScheduledExecutor();
         pidCheckerService.scheduleAtFixedRate(this::updatePids, 0, 2, TimeUnit.SECONDS);
 
+        // Flush partial batches every second: a short-lived app may produce
+        // fewer than 50 lines, which would otherwise sit in the buffer forever
+        // and never reach the app (no logs, no crashes recorded).
+        flushService = Executors.newSingleThreadScheduledExecutor();
+        flushService.scheduleAtFixedRate(() -> {
+            List<String> toSend = null;
+            synchronized (liveBatch) {
+                if (!liveBatch.isEmpty()) {
+                    toSend = new ArrayList<>(liveBatch);
+                    liveBatch.clear();
+                }
+            }
+            if (toSend != null) {
+                dispatchBatch(toSend);
+            }
+        }, 1, 1, TimeUnit.SECONDS);
+
         executorService = Executors.newSingleThreadScheduledExecutor();
         executorService.execute(() -> {
             try {
                 logcatProcess = Runtime.getRuntime().exec(new String[]{"logcat", "-v", "threadtime"});
                 BufferedReader reader = new BufferedReader(new InputStreamReader(logcatProcess.getInputStream()));
                 String line;
-                List<String> batch = new ArrayList<>(50);
                 while (isRunning.get() && (line = reader.readLine()) != null) {
                     if (targetPackage != null && !targetPackage.isEmpty()) {
                         String pid = extractPid(line);
@@ -93,26 +111,30 @@ public class LogcatUserService extends ILogcatService.Stub {
                                 match = true;
                             }
                         }
+                        // Crash lines carry the package name in their text
+                        // (e.g. "Process: com.foo.bar, PID: ..."), so accept
+                        // them even when the app is already dead and pidof
+                        // finds no PID.
                         if (!match && line.contains(targetPackage)) {
-                            updatePids();
-                            synchronized (activePids) {
-                                if (pid != null && activePids.contains(pid)) {
-                                    match = true;
-                                }
-                            }
+                            match = true;
                         }
                         if (!match) {
                             continue;
                         }
                     }
-                    batch.add(line);
-                    if (batch.size() >= 50) {
-                        dispatchBatch(new ArrayList<>(batch));
-                        batch.clear();
+                    synchronized (liveBatch) {
+                        liveBatch.add(line);
+                        if (liveBatch.size() >= 50) {
+                            dispatchBatch(new ArrayList<>(liveBatch));
+                            liveBatch.clear();
+                        }
                     }
                 }
-                if (!batch.isEmpty() && isRunning.get()) {
-                    dispatchBatch(new ArrayList<>(batch));
+                synchronized (liveBatch) {
+                    if (!liveBatch.isEmpty() && isRunning.get()) {
+                        dispatchBatch(new ArrayList<>(liveBatch));
+                        liveBatch.clear();
+                    }
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Error reading logcat", e);
@@ -159,6 +181,11 @@ public class LogcatUserService extends ILogcatService.Stub {
                                 match = true;
                             }
                         }
+                        // A dead app has no PID, but its crash lines carry
+                        // the package name in their text — accept those.
+                        if (!match && line.contains(targetPackage)) {
+                            match = true;
+                        }
                         if (!match) {
                             continue;
                         }
@@ -183,6 +210,10 @@ public class LogcatUserService extends ILogcatService.Stub {
 
     private synchronized void stopStreamingInternal() {
         isRunning.set(false);
+        if (flushService != null) {
+            flushService.shutdownNow();
+            flushService = null;
+        }
         if (pidCheckerService != null) {
             pidCheckerService.shutdownNow();
             pidCheckerService = null;
