@@ -31,6 +31,7 @@ class MonitorService : Service() {
     private var retryCount = 0
     private val maxRetries = 3
     private var targetPackage: String? = null
+    private var pendingScan = false
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         Log.d(TAG, "Shizuku binder received")
@@ -78,6 +79,10 @@ class MonitorService : Service() {
                 logcatService?.registerCallback(callback)
                 logcatService?.startStreaming()
                 Log.d(TAG, "LogcatUserService connected for package: $targetPackage")
+                if (pendingScan) {
+                    pendingScan = false
+                    scanLast5Mins()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Error starting logcat stream", e)
                 attemptReconnect()
@@ -134,7 +139,11 @@ class MonitorService : Service() {
         }
 
         if (intent?.action == "ACTION_SCAN_LAST_5_MINS") {
-            scanLast5Mins()
+            if (logcatService != null) {
+                scanLast5Mins()
+            } else {
+                pendingScan = true
+            }
         }
         return START_STICKY
     }
