@@ -29,6 +29,7 @@ fun AppLogsScreen(
     crashes: List<CrashEntity>,
     isMonitoring: Boolean,
     onToggleMonitoring: () -> Unit,
+    onScanLast5Mins: () -> Unit,
     onCrashClick: (Long) -> Unit,
     onBack: () -> Unit
 ) {
@@ -76,50 +77,58 @@ fun AppLogsScreen(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = CyberSurface)
             ) {
-                Row(
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(
-                                        color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
-                                        shape = RoundedCornerShape(50)
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(
+                                            color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
+                                            shape = RoundedCornerShape(50)
+                                        )
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isReceivingLogs) "تصل السجلات" else "لا تصل سجلات",
+                                    color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = if (isReceivingLogs) "تصل السجلات" else "لا تصل سجلات",
-                                color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                text = if (isMonitoring) "المراقبة نشطة لهذا التطبيق" else "المراقبة متوقفة",
+                                color = CyberTextSecondary,
+                                fontSize = 12.sp
                             )
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (isMonitoring) "المراقبة نشطة لهذا التطبيق" else "المراقبة متوقفة",
-                            color = CyberTextSecondary,
-                            fontSize = 12.sp
-                        )
+                        Button(
+                            onClick = onToggleMonitoring,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isMonitoring) CyberError else CyberPrimary
+                            ),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (isMonitoring) "إيقاف" else "تشغيل",
+                                color = if (isMonitoring) CyberTextPrimary else CyberSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
-                    Button(
-                        onClick = onToggleMonitoring,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isMonitoring) CyberError else CyberPrimary
-                        ),
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onScanLast5Mins,
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text(
-                            text = if (isMonitoring) "إيقاف" else "تشغيل",
-                            color = if (isMonitoring) CyberTextPrimary else CyberSurface,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("فحص آخر 5 دقائق", color = CyberPrimary)
                     }
                 }
             }
