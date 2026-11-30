@@ -3,8 +3,10 @@ package com.example
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,8 +18,11 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.CrashDatabase
@@ -25,7 +30,7 @@ import com.example.data.CrashEntity
 import com.example.ui.MainViewModel
 import com.example.ui.screens.*
 import com.example.ui.theme.CrashDiagnoserTheme
-import kotlinx.coroutines.launch
+import com.example.ui.theme.*
 
 class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -51,11 +56,18 @@ class MainActivity : ComponentActivity() {
                 val latestCrash by viewModel.latestCrash.collectAsState(initial = null)
                 val allCrashes by viewModel.allCrashes.collectAsState(initial = emptyList())
                 val updateInfo by viewModel.updateInfo.collectAsState()
+                val manualCheckResult by viewModel.manualCheckResult.collectAsState()
 
                 var currentTab by remember { mutableStateOf(0) }
                 var selectedCrashId by remember { mutableStateOf<Long?>(null) }
                 val context = LocalContext.current
                 var selectedCrashObj by remember { mutableStateOf<CrashEntity?>(null) }
+
+                LaunchedEffect(shizukuReady) {
+                    if (shizukuReady) {
+                        viewModel.scanLast5Mins(context)
+                    }
+                }
 
                 LaunchedEffect(intent) {
                     val action = intent?.action
@@ -74,6 +86,12 @@ class MainActivity : ComponentActivity() {
                         val db = CrashDatabase.getDatabase(context)
                         selectedCrashObj = db.crashDao().getCrashById(selectedCrashId!!)
                     }
+                }
+
+                val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                } else {
+                    true
                 }
 
                 if (!shizukuReady) {
@@ -112,42 +130,74 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { innerPadding ->
-                        Box(modifier = Modifier.padding(innerPadding)) {
-                            if (selectedCrashObj != null) {
-                                CrashDetailScreen(
-                                    crash = selectedCrashObj!!,
-                                    onDelete = {
-                                        viewModel.deleteCrash(selectedCrashObj!!.id)
-                                        selectedCrashObj = null
-                                        selectedCrashId = null
-                                    },
-                                    onBack = {
-                                        selectedCrashObj = null
-                                        selectedCrashId = null
+                        Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+                            if (!notificationsGranted) {
+                                Surface(
+                                    color = CyberError.copy(alpha = 0.2f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "الإشعارات مغلقة — لن تصلك تنبيهات الكراش",
+                                            color = CyberError,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = {
+                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                            }
+                                            context.startActivity(intent)
+                                        }) {
+                                            Text("فتح الإعدادات", color = CyberPrimary)
+                                        }
                                     }
-                                )
-                            } else {
-                                when (currentTab) {
-                                    0 -> HomeScreen(
-                                        isMonitoring = isMonitoring,
-                                        shizukuUid = shizukuUid,
-                                        latestCrash = latestCrash,
-                                        updateInfo = updateInfo,
-                                        onToggleMonitoring = {
-                                            if (isMonitoring) viewModel.stopMonitoring(context)
-                                            else viewModel.startMonitoring(context)
+                                }
+                            }
+
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                if (selectedCrashObj != null) {
+                                    CrashDetailScreen(
+                                        crash = selectedCrashObj!!,
+                                        onDelete = {
+                                            viewModel.deleteCrash(selectedCrashObj!!.id)
+                                            selectedCrashObj = null
+                                            selectedCrashId = null
                                         },
-                                        onScanLast5Mins = { viewModel.scanLast5Mins(context) },
-                                        onCrashClick = { id -> selectedCrashId = id },
-                                        onDismissUpdate = { viewModel.dismissUpdateToday(context) }
+                                        onBack = {
+                                            selectedCrashObj = null
+                                            selectedCrashId = null
+                                        }
                                     )
-                                    1 -> CrashesScreen(
-                                        crashes = allCrashes,
-                                        onCrashClick = { id -> selectedCrashId = id }
-                                    )
-                                    2 -> SettingsScreen(
-                                        onClearCrashes = { viewModel.clearAllCrashes() }
-                                    )
+                                } else {
+                                    when (currentTab) {
+                                        0 -> HomeScreen(
+                                            isMonitoring = isMonitoring,
+                                            shizukuUid = shizukuUid,
+                                            latestCrash = latestCrash,
+                                            updateInfo = updateInfo,
+                                            onToggleMonitoring = {
+                                                if (isMonitoring) viewModel.stopMonitoring(context)
+                                                else viewModel.startMonitoring(context)
+                                            },
+                                            onScanLast5Mins = { viewModel.scanLast5Mins(context) },
+                                            onCrashClick = { id -> selectedCrashId = id },
+                                            onDismissUpdate = { viewModel.dismissUpdateToday(context) }
+                                        )
+                                        1 -> CrashesScreen(
+                                            crashes = allCrashes,
+                                            onCrashClick = { id -> selectedCrashId = id }
+                                        )
+                                        2 -> SettingsScreen(
+                                            onClearCrashes = { viewModel.clearAllCrashes() },
+                                            onCheckManualUpdate = { viewModel.checkManualUpdate() },
+                                            manualCheckResult = manualCheckResult
+                                        )
+                                    }
                                 }
                             }
                         }
