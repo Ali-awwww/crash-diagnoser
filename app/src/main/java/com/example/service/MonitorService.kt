@@ -46,6 +46,7 @@ class MonitorService : Service() {
 
     private val callback = object : ILogLinesCallback.Stub() {
         override fun onLines(lines: List<String>) {
+            LogActivityTracker.recordLogReceived()
             serviceScope.launch {
                 for (line in lines) {
                     val parsed = parser.feedLine(line)
@@ -53,6 +54,12 @@ class MonitorService : Service() {
                         if (targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage) {
                             handleParsedCrash(parsed)
                         }
+                    }
+                }
+                val timedOut = parser.checkTimeout()
+                if (timedOut != null) {
+                    if (targetPackage == null || targetPackage!!.isEmpty() || timedOut.packageName == targetPackage) {
+                        handleParsedCrash(timedOut)
                     }
                 }
             }
@@ -225,6 +232,15 @@ class MonitorService : Service() {
     private fun scanLast5Mins() {
         try {
             logcatService?.scanLast5Mins()
+            serviceScope.launch {
+                delay(1000L)
+                val pending = parser.flush()
+                if (pending != null) {
+                    if (targetPackage == null || targetPackage!!.isEmpty() || pending.packageName == targetPackage) {
+                        handleParsedCrash(pending)
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error invoking scanLast5Mins", e)
         }
@@ -236,6 +252,12 @@ class MonitorService : Service() {
         super.onDestroy()
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
+        val pending = parser.flush()
+        if (pending != null) {
+            runBlocking {
+                handleParsedCrash(pending)
+            }
+        }
         try {
             if (isBound) {
                 logcatService?.unregisterCallback(callback)
