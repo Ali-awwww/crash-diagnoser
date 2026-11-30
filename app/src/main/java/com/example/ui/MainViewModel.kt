@@ -39,7 +39,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         checkShizukuStatus()
         checkForUpdates(false)
-        checkAutoStart(application)
     }
 
     fun checkShizukuStatus() {
@@ -48,15 +47,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _shizukuUid.value = ShizukuManager.getUid()
     }
 
-    private fun checkAutoStart(context: Context) {
-        if (PreferencesManager.isAutoStartEnabled(context) && ShizukuManager.isShizukuReady()) {
-            startMonitoring(context)
+    fun startMonitoring(context: Context) {
+        if (_shizukuReady.value) {
+            MonitorService.start(context, null)
+            _isMonitoring.value = true
         }
     }
 
-    fun startMonitoring(context: Context) {
-        if (ShizukuManager.isShizukuReady()) {
-            MonitorService.start(context)
+    fun startMonitoringForApp(context: Context, packageName: String) {
+        if (_shizukuReady.value) {
+            MonitorService.start(context, packageName)
             _isMonitoring.value = true
         }
     }
@@ -90,7 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (update != null) {
                     _manualCheckResult.value = "يوجد تحديث جديد: v${update.version}"
                 } else {
-                    _manualCheckResult.value = "أنت على أحدث إصدار (v1.0.1)"
+                    _manualCheckResult.value = "أنت على أحدث إصدار (v1.0.2)"
                 }
             }
         }
