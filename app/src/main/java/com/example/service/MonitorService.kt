@@ -19,11 +19,8 @@ import com.example.engine.DiagnosisEngine
 import com.example.engine.LogcatParser
 import com.example.service.ILogcatService
 import com.example.service.ILogLinesCallback
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import rikka.shizuku.Shizuku
 
 class MonitorService : Service() {
     private val serviceJob = SupervisorJob()
@@ -31,6 +28,20 @@ class MonitorService : Service() {
     private val parser = LogcatParser()
     private var logcatService: ILogcatService? = null
     private var isBound = false
+    private var retryCount = 0
+    private val maxRetries = 3
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        Log.d(TAG, "Shizuku binder received")
+        if (!isBound) {
+            bindShizukuService()
+        }
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        Log.w(TAG, "Shizuku binder dead")
+        handleShizukuDisconnect()
+    }
 
     private val callback = object : ILogLinesCallback.Stub() {
         override fun onLines(lines: List<String>) {
@@ -49,12 +60,14 @@ class MonitorService : Service() {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             logcatService = ILogcatService.Stub.asInterface(binder)
             isBound = true
+            retryCount = 0
             try {
                 logcatService?.registerCallback(callback)
                 logcatService?.startStreaming()
                 Log.d(TAG, "LogcatUserService connected and streaming started")
             } catch (e: Exception) {
                 Log.e(TAG, "Error starting logcat stream", e)
+                attemptReconnect()
             }
         }
 
@@ -62,14 +75,59 @@ class MonitorService : Service() {
             logcatService = null
             isBound = false
             Log.w(TAG, "LogcatUserService disconnected")
+            attemptReconnect()
         }
+    }
+
+    private fun attemptReconnect() {
+        if (retryCount < maxRetries) {
+            retryCount++
+            Log.d(TAG, "Attempting reconnect ($retryCount/$maxRetries)...")
+            serviceScope.launch {
+                delay(2000L * retryCount)
+                if (ShizukuManager.isShizukuReady()) {
+                    ShizukuManager.bindLogcatService(this@MonitorService, connection)
+                }
+            }
+        } else {
+            Log.e(TAG, "Max reconnect attempts reached. Stopping monitoring.")
+            showShizukuDisconnectNotification()
+            stopSelf()
+        }
+    }
+
+    private fun handleShizukuDisconnect() {
+        isBound = false
+        logcatService = null
+        showShizukuDisconnectNotification()
+    }
+
+    private fun showShizukuDisconnectNotification() {
+        val intent = Intent(this, MainActivity::class.java)
+        val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+
+        val notification = NotificationCompat.Builder(this, CHANNEL_CRASH)
+            .setContentTitle("انقطع Shizuku — أعد تشغيله")
+            .setContentText("توقفت مراقبة الأعطال بسبب انقطاع اتصال Shizuku.")
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(999, notification)
     }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
         startForeground(1, createMonitorNotification())
-        bindShizukuService()
+        Shizuku.addBinderReceivedListener(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+
+        if (!ShizukuManager.peekLogcatService(this, connection)) {
+            bindShizukuService()
+        }
     }
 
     private fun bindShizukuService() {
@@ -77,13 +135,14 @@ class MonitorService : Service() {
             ShizukuManager.bindLogcatService(this, connection)
         } else {
             Log.w(TAG, "Shizuku not ready during bind")
+            attemptReconnect()
         }
     }
 
     private suspend fun handleParsedCrash(parsed: com.example.engine.ParsedCrash) {
         val dao = CrashDatabase.getDatabase(applicationContext).crashDao()
         val now = System.currentTimeMillis()
-        val recentWindow = now - 10000 // 10 seconds
+        val recentWindow = now - 10000
 
         val existing = dao.findRecentSimilar(parsed.packageName, parsed.exceptionType, recentWindow)
         val diagnosis = DiagnosisEngine.diagnose(parsed.exceptionType, parsed.exceptionMessage, parsed.signal)
@@ -128,18 +187,13 @@ class MonitorService : Service() {
             CHANNEL_MONITOR,
             "مراقبة السجل",
             NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "إشعار دائم أثناء عمل مراقب الأعطال"
-        }
+        )
 
         val highChannel = NotificationChannel(
             CHANNEL_CRASH,
             "أعطال التطبيقات",
             NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "تنبيهات فورية عند وقوع كراش في أي تطبيق"
-            enableVibration(true)
-        }
+        ).apply { enableVibration(true) }
 
         manager.createNotificationChannel(lowChannel)
         manager.createNotificationChannel(highChannel)
@@ -159,6 +213,9 @@ class MonitorService : Service() {
     }
 
     private fun showCrashNotification(appLabel: String, reason: String, crashId: Long) {
+        val prefs = com.example.data.PreferencesManager.isNotifyCrashEnabled(this)
+        if (!prefs) return
+
         val intent = Intent(this, MainActivity::class.java).apply {
             action = "ACTION_CRASH_DETAIL"
             putExtra("CRASH_ID", crashId)
@@ -187,47 +244,10 @@ class MonitorService : Service() {
     }
 
     private fun scanLast5Mins() {
-        serviceScope.launch {
-            try {
-                val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "threadtime", "-t", "5m"))
-                val reader = java.io.BufferedReader(java.io.InputStreamReader(process.inputStream))
-                var line: String?
-                val localParser = LogcatParser()
-                while (reader.readLine().also { line = it } != null) {
-                    val parsed = localParser.feedLine(line ?: "")
-                    if (parsed != null) {
-                        handleScannedCrash(parsed)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error scanning last 5 mins", e)
-            }
-        }
-    }
-
-    private suspend fun handleScannedCrash(parsed: com.example.engine.ParsedCrash) {
-        val dao = CrashDatabase.getDatabase(applicationContext).crashDao()
-        val now = System.currentTimeMillis()
-        val sinceTime = now - 300000
-        val existing = dao.findRecentSimilar(parsed.packageName, parsed.exceptionType, sinceTime)
-        if (existing == null) {
-            val diagnosis = DiagnosisEngine.diagnose(parsed.exceptionType, parsed.exceptionMessage, parsed.signal)
-            val appLabel = getAppLabel(parsed.packageName)
-            val entity = CrashEntity(
-                packageName = parsed.packageName,
-                appLabel = appLabel,
-                detectedAt = now,
-                signal = parsed.signal,
-                exceptionType = parsed.exceptionType,
-                exceptionMessage = parsed.exceptionMessage,
-                diagnosisKey = diagnosis.key,
-                confidence = diagnosis.confidence,
-                repeatCount = 1,
-                rawLog = parsed.rawLog,
-                notified = true
-            )
-            dao.insertCrash(entity)
-            dao.trimOldCrashes()
+        try {
+            logcatService?.scanLast5Mins()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error invoking scanLast5Mins on userService", e)
         }
     }
 
@@ -235,6 +255,8 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        Shizuku.removeBinderDeadListener(binderDeadListener)
         try {
             if (isBound) {
                 logcatService?.unregisterCallback(callback)
