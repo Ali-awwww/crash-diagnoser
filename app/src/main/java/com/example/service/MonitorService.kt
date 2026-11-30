@@ -125,7 +125,7 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        targetPackage = intent?.getStringExtra("target_package")
+        intent?.getStringExtra("target_package")?.let { targetPackage = it }
         if (logcatService != null) {
             try {
                 logcatService?.setTargetPackage(targetPackage)
