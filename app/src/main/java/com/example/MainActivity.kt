@@ -13,8 +13,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,7 +29,6 @@ import com.example.data.CrashDatabase
 import com.example.data.CrashEntity
 import com.example.ui.MainViewModel
 import com.example.ui.screens.*
-import com.example.ui.theme.CrashDiagnoserTheme
 import com.example.ui.theme.*
 
 class MainActivity : ComponentActivity() {
@@ -52,19 +51,33 @@ class MainActivity : ComponentActivity() {
                 val viewModel: MainViewModel = viewModel()
                 val shizukuReady by viewModel.shizukuReady.collectAsState()
                 val isMonitoring by viewModel.isMonitoring.collectAsState()
-                val shizukuUid by viewModel.shizukuUid.collectAsState()
-                val latestCrash by viewModel.latestCrash.collectAsState(initial = null)
                 val allCrashes by viewModel.allCrashes.collectAsState(initial = emptyList())
-                val updateInfo by viewModel.updateInfo.collectAsState()
                 val manualCheckResult by viewModel.manualCheckResult.collectAsState()
 
-                var currentTab by remember { mutableStateOf(0) }
+                var currentTab by remember { mutableStateOf(0) } // 0: Apps, 1: All Crashes, 2: Settings
+                var selectedAppPkg by remember { mutableStateOf<String?>(null) }
+                var selectedAppLabel by remember { mutableStateOf("") }
                 var selectedCrashId by remember { mutableStateOf<Long?>(null) }
                 val context = LocalContext.current
                 var selectedCrashObj by remember { mutableStateOf<CrashEntity?>(null) }
 
-                LaunchedEffect(shizukuReady) {
-                    if (shizukuReady) {
+                // Automatically re-check Shizuku status on resume
+                DisposableEffect(Unit) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            viewModel.checkShizukuStatus()
+                        }
+                    }
+                    val lifecycle = (context as ComponentActivity).lifecycle
+                    lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycle.removeObserver(observer)
+                    }
+                }
+
+                LaunchedEffect(shizukuReady, selectedAppPkg) {
+                    if (shizukuReady && selectedAppPkg != null) {
+                        viewModel.startMonitoringForApp(context, selectedAppPkg!!)
                         viewModel.scanLast5Mins(context)
                     }
                 }
@@ -95,7 +108,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (!shizukuReady) {
-                    ShizukuSetupScreen(
+                    ShizukuPromptScreen(
                         onCheckAgain = {
                             viewModel.checkShizukuStatus()
                         }
@@ -104,21 +117,21 @@ class MainActivity : ComponentActivity() {
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
                         bottomBar = {
-                            if (selectedCrashObj == null) {
+                            if (selectedCrashObj == null && selectedAppPkg == null) {
                                 NavigationBar(
                                     containerColor = MaterialTheme.colorScheme.surface
                                 ) {
                                     NavigationBarItem(
                                         selected = currentTab == 0,
                                         onClick = { currentTab = 0 },
-                                        icon = { Icon(Icons.Default.Home, contentDescription = "الرئيسية") },
-                                        label = { Text("الرئيسية") }
+                                        icon = { Icon(Icons.Default.Apps, contentDescription = "التطبيقات") },
+                                        label = { Text("التطبيقات") }
                                     )
                                     NavigationBarItem(
                                         selected = currentTab == 1,
                                         onClick = { currentTab = 1 },
-                                        icon = { Icon(Icons.Default.BugReport, contentDescription = "الكراشات") },
-                                        label = { Text("الكراشات") }
+                                        icon = { Icon(Icons.Default.BugReport, contentDescription = "السجل العام") },
+                                        label = { Text("السجل العام") }
                                     )
                                     NavigationBarItem(
                                         selected = currentTab == 2,
@@ -173,20 +186,29 @@ class MainActivity : ComponentActivity() {
                                             selectedCrashId = null
                                         }
                                     )
+                                } else if (selectedAppPkg != null) {
+                                    AppLogsScreen(
+                                        packageName = selectedAppPkg!!,
+                                        appLabel = selectedAppLabel,
+                                        crashes = allCrashes,
+                                        isMonitoring = isMonitoring,
+                                        onToggleMonitoring = {
+                                            if (isMonitoring) viewModel.stopMonitoring(context)
+                                            else viewModel.startMonitoringForApp(context, selectedAppPkg!!)
+                                        },
+                                        onCrashClick = { id -> selectedCrashId = id },
+                                        onBack = {
+                                            viewModel.stopMonitoring(context)
+                                            selectedAppPkg = null
+                                        }
+                                    )
                                 } else {
                                     when (currentTab) {
-                                        0 -> HomeScreen(
-                                            isMonitoring = isMonitoring,
-                                            shizukuUid = shizukuUid,
-                                            latestCrash = latestCrash,
-                                            updateInfo = updateInfo,
-                                            onToggleMonitoring = {
-                                                if (isMonitoring) viewModel.stopMonitoring(context)
-                                                else viewModel.startMonitoring(context)
-                                            },
-                                            onScanLast5Mins = { viewModel.scanLast5Mins(context) },
-                                            onCrashClick = { id -> selectedCrashId = id },
-                                            onDismissUpdate = { viewModel.dismissUpdateToday(context) }
+                                        0 -> AppSelectionScreen(
+                                            onAppSelected = { pkg, label ->
+                                                selectedAppPkg = pkg
+                                                selectedAppLabel = label
+                                            }
                                         )
                                         1 -> CrashesScreen(
                                             crashes = allCrashes,
