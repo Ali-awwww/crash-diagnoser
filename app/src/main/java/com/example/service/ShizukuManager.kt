@@ -3,7 +3,7 @@ package com.example.service
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
-import android.os.IBinder
+import android.content.pm.PackageManager
 import android.util.Log
 import com.example.service.ILogcatService
 import rikka.shizuku.Shizuku
@@ -16,7 +16,7 @@ object ShizukuManager {
         return try {
             if (!Shizuku.pingBinder()) return false
             if (Shizuku.isPreV11()) return false
-            Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (e: Exception) {
             false
         }
@@ -33,12 +33,22 @@ object ShizukuManager {
     fun requestPermission(requestCode: Int) {
         try {
             if (Shizuku.pingBinder() && !Shizuku.isPreV11()) {
-                if (Shizuku.checkSelfPermission() != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                     Shizuku.requestPermission(requestCode)
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error requesting Shizuku permission", e)
+        }
+    }
+
+    fun peekLogcatService(context: Context, connection: ServiceConnection): Boolean {
+        return try {
+            val args = UserServiceArgs(ComponentName(context, LogcatUserService::class.java))
+                .processNameSuffix("logcat_service")
+            Shizuku.peekUserService(args, connection) != null
+        } catch (e: Exception) {
+            false
         }
     }
 
