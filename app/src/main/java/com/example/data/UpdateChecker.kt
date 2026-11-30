@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -13,6 +14,7 @@ import java.util.concurrent.TimeUnit
 object UpdateChecker {
     private const val TAG = "UpdateChecker"
     private const val UPDATE_API_URL = "https://apps-showcase.pages.dev/api/latest"
+    private const val TARGET_REPO = "crash-diagnoser"
 
     data class UpdateInfo(
         val version: String,
@@ -45,12 +47,29 @@ object UpdateChecker {
                 if (!response.isSuccessful) return@withContext null
                 val body = response.body?.string() ?: return@withContext null
                 val json = JSONObject(body)
-                val remoteVersion = json.optString("version", "1.0.1")
-                val whatsNew = json.optString("whatsNew", "تحديثات وتحسينات جديدة")
-                val downloadUrl = json.optString("downloadUrl", "https://apps-showcase.pages.dev")
+                val appsArray = json.optJSONArray("apps") ?: return@withContext null
 
-                if (isNewerVersion("1.0.1", remoteVersion)) {
-                    return@withContext UpdateInfo(remoteVersion, whatsNew, downloadUrl)
+                var remoteTag = ""
+                for (i in 0 until appsArray.length()) {
+                    val appObj = appsArray.optJSONObject(i) ?: continue
+                    val repo = appObj.optString("repo", "")
+                    if (repo.equals(TARGET_REPO, ignoreCase = true)) {
+                        remoteTag = appObj.optString("tag", "")
+                        break
+                    }
+                }
+
+                if (remoteTag.isEmpty()) return@withContext null
+
+                val cleanRemoteVersion = remoteTag.removePrefix("v").removePrefix("V")
+                val currentVersion = BuildConfig.VERSION_NAME
+
+                if (isNewerVersion(currentVersion, cleanRemoteVersion)) {
+                    return@withContext UpdateInfo(
+                        version = cleanRemoteVersion,
+                        whatsNew = "تحديث جديد متوفر في المعرض",
+                        downloadUrl = "https://apps-showcase.pages.dev"
+                    )
                 }
             }
         } catch (e: Exception) {
