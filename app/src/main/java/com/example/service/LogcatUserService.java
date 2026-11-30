@@ -11,9 +11,12 @@ import com.example.service.ILogLinesCallback;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
+import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class LogcatUserService extends ILogcatService.Stub {
@@ -21,7 +24,10 @@ public class LogcatUserService extends ILogcatService.Stub {
     private final Context context;
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
     private Process logcatProcess;
-    private ExecutorService executorService;
+    private ScheduledExecutorService executorService;
+    private ScheduledExecutorService pidCheckerService;
+    private String targetPackage = null;
+    private final Set<String> activePids = new HashSet<>();
     private final RemoteCallbackList<ILogLinesCallback> callbacks = new RemoteCallbackList<>();
 
     public LogcatUserService(Context context) {
@@ -30,12 +36,48 @@ public class LogcatUserService extends ILogcatService.Stub {
     }
 
     @Override
+    public synchronized void setTargetPackage(String packageName) {
+        this.targetPackage = packageName;
+        activePids.clear();
+        if (packageName != null && !packageName.isEmpty()) {
+            updatePids();
+        }
+    }
+
+    private void updatePids() {
+        if (targetPackage == null || targetPackage.isEmpty()) return;
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"pidof", targetPackage});
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String line = reader.readLine();
+            if (line != null) {
+                String[] pids = line.trim().split("\\s+");
+                synchronized (activePids) {
+                    activePids.clear();
+                    for (String pid : pids) {
+                        if (!pid.isEmpty()) {
+                            activePids.add(pid);
+                        }
+                    }
+                }
+            }
+            p.destroy();
+        } catch (Exception e) {
+            Log.e(TAG, "Error fetching pids for " + targetPackage, e);
+        }
+    }
+
+    @Override
     public void startStreaming() {
         if (isRunning.getAndSet(true)) {
             return;
         }
-        Log.d(TAG, "Starting logcat streaming");
-        executorService = Executors.newSingleThreadExecutor();
+        Log.d(TAG, "Starting logcat streaming with PID filtering for: " + targetPackage);
+
+        pidCheckerService = Executors.newSingleThreadScheduledExecutor();
+        pidCheckerService.scheduleAtFixedRate(this::updatePids, 0, 2, TimeUnit.SECONDS);
+
+        executorService = Executors.newSingleThreadScheduledExecutor();
         executorService.execute(() -> {
             try {
                 logcatProcess = Runtime.getRuntime().exec(new String[]{"logcat", "-v", "threadtime"});
@@ -43,6 +85,26 @@ public class LogcatUserService extends ILogcatService.Stub {
                 String line;
                 List<String> batch = new ArrayList<>(50);
                 while (isRunning.get() && (line = reader.readLine()) != null) {
+                    if (targetPackage != null && !targetPackage.isEmpty()) {
+                        String pid = extractPid(line);
+                        boolean match = false;
+                        synchronized (activePids) {
+                            if (pid != null && activePids.contains(pid)) {
+                                match = true;
+                            }
+                        }
+                        if (!match && line.contains(targetPackage)) {
+                            updatePids();
+                            synchronized (activePids) {
+                                if (pid != null && activePids.contains(pid)) {
+                                    match = true;
+                                }
+                            }
+                        }
+                        if (!match) {
+                            continue;
+                        }
+                    }
                     batch.add(line);
                     if (batch.size() >= 50) {
                         dispatchBatch(new ArrayList<>(batch));
@@ -60,6 +122,19 @@ public class LogcatUserService extends ILogcatService.Stub {
         });
     }
 
+    private String extractPid(String line) {
+        try {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length >= 3) {
+                String potentialPid = parts[2];
+                if (potentialPid.matches("\\d+")) {
+                    return potentialPid;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     @Override
     public void stopStreaming() {
         stopStreamingInternal();
@@ -67,7 +142,8 @@ public class LogcatUserService extends ILogcatService.Stub {
 
     @Override
     public void scanLast5Mins() {
-        ExecutorService exec = Executors.newSingleThreadExecutor();
+        updatePids();
+        ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor();
         exec.execute(() -> {
             try {
                 Process proc = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-v", "threadtime", "-t", "5m"});
@@ -75,6 +151,18 @@ public class LogcatUserService extends ILogcatService.Stub {
                 String line;
                 List<String> batch = new ArrayList<>(50);
                 while ((line = reader.readLine()) != null) {
+                    if (targetPackage != null && !targetPackage.isEmpty()) {
+                        String pid = extractPid(line);
+                        boolean match = false;
+                        synchronized (activePids) {
+                            if (pid != null && activePids.contains(pid)) {
+                                match = true;
+                            }
+                        }
+                        if (!match) {
+                            continue;
+                        }
+                    }
                     batch.add(line);
                     if (batch.size() >= 50) {
                         dispatchBatch(new ArrayList<>(batch));
@@ -87,12 +175,18 @@ public class LogcatUserService extends ILogcatService.Stub {
                 proc.destroy();
             } catch (Exception e) {
                 Log.e(TAG, "Error scanning last 5 mins in userService", e);
+            } finally {
+                exec.shutdown();
             }
         });
     }
 
     private synchronized void stopStreamingInternal() {
         isRunning.set(false);
+        if (pidCheckerService != null) {
+            pidCheckerService.shutdownNow();
+            pidCheckerService = null;
+        }
         if (logcatProcess != null) {
             logcatProcess.destroy();
             logcatProcess = null;
