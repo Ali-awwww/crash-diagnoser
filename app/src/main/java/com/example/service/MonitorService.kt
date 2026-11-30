@@ -30,6 +30,7 @@ class MonitorService : Service() {
     private var isBound = false
     private var retryCount = 0
     private val maxRetries = 3
+    private var targetPackage: String? = null
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         Log.d(TAG, "Shizuku binder received")
@@ -49,7 +50,9 @@ class MonitorService : Service() {
                 for (line in lines) {
                     val parsed = parser.feedLine(line)
                     if (parsed != null) {
-                        handleParsedCrash(parsed)
+                        if (targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage) {
+                            handleParsedCrash(parsed)
+                        }
                     }
                 }
             }
@@ -62,9 +65,12 @@ class MonitorService : Service() {
             isBound = true
             retryCount = 0
             try {
+                if (targetPackage != null) {
+                    logcatService?.setTargetPackage(targetPackage)
+                }
                 logcatService?.registerCallback(callback)
                 logcatService?.startStreaming()
-                Log.d(TAG, "LogcatUserService connected and streaming started")
+                Log.d(TAG, "LogcatUserService connected for package: $targetPackage")
             } catch (e: Exception) {
                 Log.e(TAG, "Error starting logcat stream", e)
                 attemptReconnect()
@@ -82,7 +88,6 @@ class MonitorService : Service() {
     private fun attemptReconnect() {
         if (retryCount < maxRetries) {
             retryCount++
-            Log.d(TAG, "Attempting reconnect ($retryCount/$maxRetries)...")
             serviceScope.launch {
                 delay(2000L * retryCount)
                 if (ShizukuManager.isShizukuReady()) {
@@ -90,8 +95,6 @@ class MonitorService : Service() {
                 }
             }
         } else {
-            Log.e(TAG, "Max reconnect attempts reached. Stopping monitoring.")
-            showShizukuDisconnectNotification()
             stopSelf()
         }
     }
@@ -99,23 +102,6 @@ class MonitorService : Service() {
     private fun handleShizukuDisconnect() {
         isBound = false
         logcatService = null
-        showShizukuDisconnectNotification()
-    }
-
-    private fun showShizukuDisconnectNotification() {
-        val intent = Intent(this, MainActivity::class.java)
-        val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_CRASH)
-            .setContentTitle("انقطع Shizuku — أعد تشغيله")
-            .setContentText("توقفت مراقبة الأعطال بسبب انقطاع اتصال Shizuku.")
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .build()
-
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(999, notification)
     }
 
     override fun onCreate() {
@@ -124,17 +110,32 @@ class MonitorService : Service() {
         startForeground(1, createMonitorNotification())
         Shizuku.addBinderReceivedListener(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
+    }
 
-        if (!ShizukuManager.peekLogcatService(this, connection)) {
-            bindShizukuService()
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        targetPackage = intent?.getStringExtra("target_package")
+        if (logcatService != null) {
+            try {
+                logcatService?.setTargetPackage(targetPackage)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error setting target package", e)
+            }
+        } else {
+            if (!ShizukuManager.peekLogcatService(this, connection)) {
+                bindShizukuService()
+            }
         }
+
+        if (intent?.action == "ACTION_SCAN_LAST_5_MINS") {
+            scanLast5Mins()
+        }
+        return START_STICKY
     }
 
     private fun bindShizukuService() {
         if (ShizukuManager.isShizukuReady()) {
             ShizukuManager.bindLogcatService(this, connection)
         } else {
-            Log.w(TAG, "Shizuku not ready during bind")
             attemptReconnect()
         }
     }
@@ -182,19 +183,8 @@ class MonitorService : Service() {
 
     private fun createNotificationChannels() {
         val manager = getSystemService(NotificationManager::class.java)
-
-        val lowChannel = NotificationChannel(
-            CHANNEL_MONITOR,
-            "مراقبة السجل",
-            NotificationManager.IMPORTANCE_LOW
-        )
-
-        val highChannel = NotificationChannel(
-            CHANNEL_CRASH,
-            "أعطال التطبيقات",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply { enableVibration(true) }
-
+        val lowChannel = NotificationChannel(CHANNEL_MONITOR, "مراقبة السجل", NotificationManager.IMPORTANCE_LOW)
+        val highChannel = NotificationChannel(CHANNEL_CRASH, "أعطال التطبيقات", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }
         manager.createNotificationChannel(lowChannel)
         manager.createNotificationChannel(highChannel)
     }
@@ -202,10 +192,9 @@ class MonitorService : Service() {
     private fun createMonitorNotification(): Notification {
         val intent = Intent(this, MainActivity::class.java)
         val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-
         return NotificationCompat.Builder(this, CHANNEL_MONITOR)
             .setContentTitle("المراقبة تعمل")
-            .setContentText("نراقب أعطال التطبيقات لحظة وقوعها")
+            .setContentText("نراقب أعطال التطبيقات")
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setContentIntent(pi)
             .setOngoing(true)
@@ -215,13 +204,11 @@ class MonitorService : Service() {
     private fun showCrashNotification(appLabel: String, reason: String, crashId: Long) {
         val prefs = com.example.data.PreferencesManager.isNotifyCrashEnabled(this)
         if (!prefs) return
-
         val intent = Intent(this, MainActivity::class.java).apply {
             action = "ACTION_CRASH_DETAIL"
             putExtra("CRASH_ID", crashId)
         }
         val pi = PendingIntent.getActivity(this, crashId.toInt(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-
         val notification = NotificationCompat.Builder(this, CHANNEL_CRASH)
             .setContentTitle("تعطّل $appLabel")
             .setContentText(reason)
@@ -231,23 +218,15 @@ class MonitorService : Service() {
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
-
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(crashId.toInt(), notification)
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "ACTION_SCAN_LAST_5_MINS") {
-            scanLast5Mins()
-        }
-        return START_STICKY
     }
 
     private fun scanLast5Mins() {
         try {
             logcatService?.scanLast5Mins()
         } catch (e: Exception) {
-            Log.e(TAG, "Error invoking scanLast5Mins on userService", e)
+            Log.e(TAG, "Error invoking scanLast5Mins", e)
         }
     }
 
@@ -275,8 +254,10 @@ class MonitorService : Service() {
         private const val CHANNEL_MONITOR = "monitor_channel"
         private const val CHANNEL_CRASH = "crash_channel"
 
-        fun start(context: Context) {
-            val intent = Intent(context, MonitorService::class.java)
+        fun start(context: Context, targetPackage: String? = null) {
+            val intent = Intent(context, MonitorService::class.java).apply {
+                if (targetPackage != null) putExtra("target_package", targetPackage)
+            }
             context.startForegroundService(intent)
         }
 
