@@ -38,7 +38,12 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: crash-diagnoser-v1.0.7-apk
+          # F0 (v1.0.8): the artifact name used to hardcode the version
+          # (crash-diagnoser-v1.0.7-apk) — parameterized from the tag so
+          # v1.0.9 cannot re-create this bug. On a workflow_dispatch run
+          # ref_name is the branch name (e.g. "main"), which is fine
+          # for an artifact name.
+          name: crash-diagnoser-${{ github.ref_name }}-apk
           path: app/build/outputs/apk/release/app-release.apk
 
       # v1.0.7: the release body comes from RELEASE_NOTES.md (same
@@ -62,10 +67,22 @@ jobs:
           echo "RELEASE_NOTES.md verified for version $VERSION."
 
       - name: Create GitHub release
+        # F0 (v1.0.8): tag_name and the release name used to hardcode
+        # v1.0.7 — on a v1.0.8 tag push the step would have UPDATED
+        # the v1.0.7 release with the v1.0.8 APK and body instead of
+        # creating a v1.0.8 release. Both now come from the pushed tag
+        # (github.ref_name, e.g. "v1.0.8"). The `if:` guard matters
+        # with the parameterized tag: on a workflow_dispatch run
+        # ref_name is a branch name, and without the guard the step
+        # would create a bogus release tagged with that branch name —
+        # dispatch runs now build + test only, as they did before v1.0.7
+        # in practice (the old hardcoded tag made dispatch runs touch
+        # the v1.0.7 release, which was itself a latent hazard).
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.7
-          name: "مشخّص الكراش v1.0.7"
+          tag_name: ${{ github.ref_name }}
+          name: "مشخّص الكراش ${{ github.ref_name }}"
           body_path: RELEASE_NOTES.md
           files: app/build/outputs/apk/release/app-release.apk
         env:
