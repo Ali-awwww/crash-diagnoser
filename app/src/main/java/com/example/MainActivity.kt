@@ -220,7 +220,8 @@ class MainActivity : ComponentActivity() {
                                         2 -> SettingsScreen(
                                             onClearCrashes = { viewModel.clearAllCrashes() },
                                             onCheckManualUpdate = { viewModel.checkManualUpdate() },
-                                            manualCheckResult = manualCheckResult
+                                            manualCheckResult = manualCheckResult,
+                                            onClearManualCheckResult = { viewModel.clearManualCheckResult() }
                                         )
                                     }
                                 }
