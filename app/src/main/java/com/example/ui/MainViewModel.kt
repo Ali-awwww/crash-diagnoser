@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.CrashDatabase
 import com.example.data.CrashEntity
 import com.example.data.PreferencesManager
@@ -90,7 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (update != null) {
                     _manualCheckResult.value = "يوجد تحديث جديد: v${update.version}"
                 } else {
-                    _manualCheckResult.value = "أنت على أحدث إصدار (v1.0.2)"
+                    _manualCheckResult.value = "أنت على أحدث إصدار (v${BuildConfig.VERSION_NAME})"
                 }
             }
         }
