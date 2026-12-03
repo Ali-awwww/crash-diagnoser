@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.CrashEntity
 import com.example.engine.DiagnosisEngine
 import com.example.ui.theme.*
@@ -34,6 +36,8 @@ fun CrashDetailScreen(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var showDeleteDialog by remember { mutableStateOf(false) }
+    // 341 (v1.0.9): full-screen raw log, off by default.
+    var rawLogFullscreen by remember { mutableStateOf(false) }
     val diagnosis = DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal)
     val sdf = SimpleDateFormat("yyyy/MM/dd - HH:mm:ss", Locale.getDefault())
     val formattedTime = sdf.format(Date(crash.detectedAt))
@@ -128,28 +132,6 @@ fun CrashDetailScreen(
             }
         }
 
-        // Smart Explainer Card (v1.1 stub)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = CyberSurfaceVariant)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "شرح ذكي",
-                    color = CyberTextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "الشرح الذكي يأتي في التحديث القادم (v1.1)",
-                    color = CyberTextSecondary,
-                    fontSize = 14.sp
-                )
-            }
-        }
-
         // Raw Log Card
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -187,6 +169,11 @@ fun CrashDetailScreen(
                         }) {
                             Text("مشاركة", color = CyberPrimary)
                         }
+                        // 341 (v1.0.9): the 180dp nested-scroll box
+                        // below is too small to read a long trace.
+                        TextButton(onClick = { rawLogFullscreen = true }) {
+                            Text("ملء الشاشة", color = CyberPrimary)
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -223,6 +210,58 @@ fun CrashDetailScreen(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
+        }
+    }
+
+    // 341 (v1.0.9): the raw log full-screen — same text, whole
+    // screen, scrollable. Copy/share stay on the card behind it.
+    if (rawLogFullscreen) {
+        Dialog(
+            onDismissRequest = { rawLogFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = CyberBg
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "السجل الخام",
+                            color = CyberTextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = { rawLogFullscreen = false }) {
+                            Text("إغلاق", color = CyberPrimary)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(CyberSurface, RoundedCornerShape(8.dp))
+                            .padding(12.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = crash.rawLog,
+                            color = CyberError,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
         }
     }
 
