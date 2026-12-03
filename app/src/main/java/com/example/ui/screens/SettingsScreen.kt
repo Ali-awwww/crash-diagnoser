@@ -23,17 +23,21 @@ import com.example.ui.theme.*
 fun SettingsScreen(
     onClearCrashes: () -> Unit,
     onCheckManualUpdate: () -> Unit,
-    manualCheckResult: String?
+    manualCheckResult: String?,
+    onClearManualCheckResult: () -> Unit
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var showClearDialog by remember { mutableStateOf(false) }
-    var autoStart by remember { mutableStateOf(PreferencesManager.isAutoStartEnabled(context)) }
     var notifyCrash by remember { mutableStateOf(PreferencesManager.isNotifyCrashEnabled(context)) }
 
     LaunchedEffect(manualCheckResult) {
         if (manualCheckResult != null) {
             Toast.makeText(context, manualCheckResult, Toast.LENGTH_LONG).show()
+            // Clear it so StateFlow emits again on the next identical
+            // result — otherwise a second manual check with the same
+            // outcome shows no Toast and the button looks dead (D6).
+            onClearManualCheckResult()
         }
     }
 
@@ -57,22 +61,6 @@ fun SettingsScreen(
             colors = CardDefaults.cardColors(containerColor = CyberSurface)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(text = "بدء المراقبة تلقائياً عند الإقلاع", color = CyberTextPrimary, fontSize = 15.sp)
-                    Switch(
-                        checked = autoStart,
-                        onCheckedChange = {
-                            autoStart = it
-                            PreferencesManager.setAutoStartEnabled(context, it)
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = CyberPrimary)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
