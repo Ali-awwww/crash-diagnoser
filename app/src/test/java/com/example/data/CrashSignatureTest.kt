@@ -1,0 +1,102 @@
+package com.example.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Plain-JUnit tests for [CrashSignature] (item 339) — the grouping
+ * key is package + exception type + the first two `at ` frames of
+ * the raw trace. The service applies it ([MonitorService] picks the
+ * recent same-type row whose signature matches); what is pinned here
+ * is the key itself, so a change to the frame rule fails loudly
+ * instead of silently re-merging or re-splitting crashes.
+ */
+class CrashSignatureTest {
+
+    private fun trace(vararg frames: String): String =
+        "12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main\n" +
+            "12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678\n" +
+            "12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.NullPointerException: boom\n" +
+            frames.joinToString("\n") { "12-03 10:00:00.000  1234  1234 E AndroidRuntime:   at $it" }
+
+    @Test
+    fun `same crash twice has the same signature`() {
+        val raw = trace("com.example.app.Main.onCreate(Main.java:10)", "com.example.app.Helper.doIt(Helper.java:3)")
+        assertEquals(
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", raw),
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", raw)
+        )
+    }
+
+    @Test
+    fun `different first frames are different crashes`() {
+        // Same package + same type, but the crash site differs — the
+        // exact false merge the old package+type key made.
+        val a = trace("com.example.app.Main.onCreate(Main.java:10)", "com.example.app.Helper.doIt(Helper.java:3)")
+        val b = trace("com.example.app.Main.onResume(Main.java:42)", "com.example.app.Helper.doIt(Helper.java:3)")
+        assertFalse(
+            CrashSignature.isSameCrash(
+                "com.example.app", "java.lang.NullPointerException", a,
+                "com.example.app", "java.lang.NullPointerException", b
+            )
+        )
+    }
+
+    @Test
+    fun `only the first two frames matter`() {
+        // A longer tail (different path after the crash site) does
+        // not split the crash — the first two frames are the site.
+        val a = trace(
+            "com.example.app.Main.onCreate(Main.java:10)",
+            "com.example.app.Helper.doIt(Helper.java:3)",
+            "com.example.app.Deep.tail(Tail.java:99)"
+        )
+        val b = trace(
+            "com.example.app.Main.onCreate(Main.java:10)",
+            "com.example.app.Helper.doIt(Helper.java:3)"
+        )
+        assertTrue(
+            CrashSignature.isSameCrash(
+                "com.example.app", "java.lang.NullPointerException", a,
+                "com.example.app", "java.lang.NullPointerException", b
+            )
+        )
+    }
+
+    @Test
+    fun `different package or type never matches`() {
+        val raw = trace("com.example.app.Main.onCreate(Main.java:10)")
+        assertFalse(
+            CrashSignature.isSameCrash(
+                "com.other.app", "java.lang.NullPointerException", raw,
+                "com.example.app", "java.lang.NullPointerException", raw
+            )
+        )
+        assertFalse(
+            CrashSignature.isSameCrash(
+                "com.example.app", "java.lang.IllegalStateException", raw,
+                "com.example.app", "java.lang.NullPointerException", raw
+            )
+        )
+    }
+
+    @Test
+    fun `trace without at frames groups on package plus type`() {
+        // A bare has-died / native log has no frames — there is
+        // nothing more specific to group on, so the key degrades to
+        // package + type rather than failing.
+        val raw = "12-03 10:00:00.000  1234  1234 I ActivityManager: Process com.example.app (pid 5678) has died: fore TOP"
+        assertEquals(
+            "com.example.app|ProcessHasDied|",
+            CrashSignature.signature("com.example.app", "ProcessHasDied", raw)
+        )
+        assertTrue(
+            CrashSignature.isSameCrash(
+                "com.example.app", "ProcessHasDied", raw,
+                "com.example.app", "ProcessHasDied", raw
+            )
+        )
+    }
+}
