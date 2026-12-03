@@ -88,4 +88,26 @@ class PackageNameValidatorTest {
             PackageNameValidator.suggestions("COM.EXAMPLE", installed)
         )
     }
+
+    // ---- v1.0.9: 353 — length cap ----
+
+    @Test
+    fun `name of 300 characters is rejected`() {
+        // Valid shape (dotted, letter-led) but far longer than any
+        // real package — the exact QA-1.0.8 N1 case.
+        val name = "com." + "a".repeat(296)
+        assertEquals(300, name.length)
+        assertFalse(PackageNameValidator.isValidFormat(name))
+    }
+
+    @Test
+    fun `name at the 255 cap is accepted and 256 is rejected`() {
+        val atCap = "com.example." + "a".repeat(243)
+        assertEquals(255, atCap.length)
+        assertTrue(PackageNameValidator.isValidFormat(atCap))
+        val overCap = "com.example." + "a".repeat(244)
+        assertEquals(256, overCap.length)
+        assertFalse(PackageNameValidator.isValidFormat(overCap))
+    }
+
 }
