@@ -25,7 +25,11 @@ fun SettingsScreen(
     onCheckManualUpdate: () -> Unit,
     manualCheckResult: String?,
     manualCheckSeq: Long,
-    onClearManualCheckResult: () -> Unit
+    onClearManualCheckResult: () -> Unit,
+    // 307 (v1.0.8): true while a manual update check is in flight —
+    // the button disables and a progress row appears, so a check
+    // that can take up to 60 s on a weak network is never silent.
+    isCheckingUpdate: Boolean = false
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
@@ -129,6 +133,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(
                     onClick = onCheckManualUpdate,
+                    enabled = !isCheckingUpdate,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -136,6 +141,24 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(text = "فحص يدوي للتحديثات", color = CyberTextPrimary, fontSize = 15.sp)
+                    }
+                }
+                // 307 (v1.0.8): visible progress while the manual
+                // check runs — up to 60 s of silence before this
+                // looked like a dead button and invited re-taps.
+                if (isCheckingUpdate) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            color = CyberPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "جارٍ فحص التحديثات…", color = CyberTextSecondary, fontSize = 13.sp)
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -171,7 +194,10 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = "مشخّص الكراش (Crash Diagnoser)", color = CyberTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = "الإصدار ${BuildConfig.VERSION_NAME} (v${BuildConfig.VERSION_CODE})", color = CyberTextSecondary, fontSize = 13.sp)
+                // 310 (v1.0.8): the number in parentheses is the BUILD
+                // number (versionCode 9), not a version — the old
+                // "(v7)" read as if 7 were a version.
+                Text(text = "الإصدار ${BuildConfig.VERSION_NAME} (البناء ${BuildConfig.VERSION_CODE})", color = CyberTextSecondary, fontSize = 13.sp)
             }
         }
     }
