@@ -121,15 +121,27 @@ object DiagnosisEngine {
                 "مؤكد"
             )
             // 312 (v1.0.8): network + display exceptions (extension of
-            // D18). Keys 20–25 are the first free keys — 1–19 were all
-            // in use (13/18 are the generic fallbacks). The `message`
+            // D18). Keys 20–24 are the first free keys — 1–19 were all
+            // in use (13/18 are the generic fallbacks). (356, v1.0.9:
+            // the old comment said 20–25, but only 20–24 were added.) The `message`
             // parameter is used here for the first time (D14, partial):
             // key 20 distinguishes "cannot resolve the host" (no
             // internet / DNS) from a refused connection (server down)
             // by the message text.
             exc.contains("unknownhostexception") || exc.contains("connectexception") -> {
                 val msgLower = message.lowercase()
-                if (msgLower.contains("resolve") || msgLower.contains("unknown host") ||
+                // 354 (v1.0.9): no message at all — say so neutrally.
+                // The old else-branch wording ("refused / did not
+                // respond") asserted a cause the empty message does
+                // not prove; the key stays 20.
+                if (message.isBlank()) {
+                    DiagnosisResult(
+                        20,
+                        "تعذّر الاتصال بالخادم — السبب غير واضح من السجل",
+                        "1. تأكد أن الإنترنت يعمل (جرّب فتح صفحة في المتصفح).\n2. إن كان الإنترنت يعمل، أعد المحاولة لاحقاً.",
+                        "محتمل"
+                    )
+                } else if (msgLower.contains("resolve") || msgLower.contains("unknown host") ||
                     msgLower.contains("no address")
                 ) {
                     DiagnosisResult(
