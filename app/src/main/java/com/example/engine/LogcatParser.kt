@@ -2,7 +2,7 @@ package com.example.engine
 
 data class ParsedCrash(
     val packageName: String,
-    val signal: String, // FATAL_EXC | HAS_DIED | NATIVE
+    val signal: String, // FATAL_EXC | HAS_DIED | NATIVE | ANR
     val exceptionType: String,
     val exceptionMessage: String,
     val rawLog: String
@@ -11,6 +11,27 @@ data class ParsedCrash(
 class LogcatParser {
     private var inFatalBlock = false
     private var inNativeBlock = false
+    // ANR (v1.0.7): an "ANR in <pkg>" line opens a short block so the
+    // "Reason:" line that follows it (usually 2 lines later) can be
+    // captured as the exception message. The block flushes as soon as
+    // the reason is seen, or on a blank line / 20 lines / the 2-second
+    // timeout — it never waits for the long ANR dump that follows.
+    private var inAnrBlock = false
+    private var currentAnrReason = ""
+    // E3 (v1.0.7): crashes stashed when a "has died" line arrives while
+    // a FATAL/ANR block is still open — feedLine() can only return one
+    // crash per call. The queue is strictly FIFO in arrival order:
+    // feedLine() and flush() always deliver the oldest queued crash
+    // first and stash any fresher result behind it, so two deaths in
+    // a row (or a death behind a fresh block) can never overtake each
+    // other or be overwritten. Fix round: the flushed block is queued
+    // AHEAD of the death (not returned directly) so the queue rule in
+    // feedLine() cannot invert them — see the "has died" branch.
+    private val pendingCrashes = ArrayDeque<ParsedCrash>()
+    // D1 fix (v1.0.7 fix round): threadtime tag pattern, used by
+    // threadtimeTag() — "MM-DD HH:MM:SS.mmm  PID  TID L TAG: message".
+    private val threadtimeTagRegex =
+        Regex("""^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}\s+\d+\s+\d+\s+[A-Z]\s+([^:]+):""")
     private val currentBlockLines = mutableListOf<String>()
     private var currentPkg = ""
     private var currentExceptionType = ""
@@ -22,7 +43,7 @@ class LogcatParser {
         val now = System.currentTimeMillis()
 
         // Check 2-second timeout on open blocks
-        if ((inFatalBlock || inNativeBlock) && now - lastLineTime > 2000) {
+        if ((inFatalBlock || inNativeBlock || inAnrBlock) && now - lastLineTime > 2000) {
             val flushed = flush()
             if (flushed != null) {
                 feedLineInternal(line, now)
@@ -30,7 +51,24 @@ class LogcatParser {
             }
         }
 
-        return feedLineInternal(line, now)
+        val result = feedLineInternal(line, now)
+        // E3 / D2 fix (v1.0.7 fix round): the queue is strictly FIFO in
+        // arrival order. When it is non-empty, the oldest queued crash
+        // goes first and a fresh result is stashed BEHIND it — never
+        // returned immediately, or two deaths in a row would be
+        // delivered out of order (the old code returned the fresh
+        // result and left the queued one waiting). This is safe
+        // because feedLineInternal() never returns a crash older than
+        // the queue: the "has died" branch queues the flushed block
+        // ahead of the death instead of returning it, and any block
+        // still open was opened after the queued death arrived.
+        // No event is lost: every result is either returned now or
+        // queued for the next call.
+        if (pendingCrashes.isNotEmpty()) {
+            if (result != null) pendingCrashes.addLast(result)
+            return pendingCrashes.removeFirstOrNull()
+        }
+        return result
     }
 
     private fun feedLineInternal(line: String, now: Long): ParsedCrash? {
@@ -38,7 +76,7 @@ class LogcatParser {
 
         if (line.contains("*** *** ***") || line.contains("SIGSEGV") || line.contains("SIGABRT") || line.contains("SIGBUS")) {
             if (!inNativeBlock) {
-                val pending = if (inFatalBlock) flushFatal() else null
+                val pending = if (inFatalBlock) flushFatal() else if (inAnrBlock) flushAnr() else null
                 inNativeBlock = true
                 currentBlockLines.clear()
                 currentBlockLines.add(line)
@@ -76,18 +114,42 @@ class LogcatParser {
             val match = Regex("Process\\s+([a-zA-Z0-9_.]+)\\s*\\(pid\\s+\\d+\\)\\s+has died").find(line)
             if (match != null) {
                 val pkg = match.groupValues[1]
-                return ParsedCrash(
+                val died = ParsedCrash(
                     packageName = pkg,
                     signal = "HAS_DIED",
                     exceptionType = "ProcessHasDied",
                     exceptionMessage = "Process has died",
                     rawLog = line.take(32768)
                 )
+                // E3 (v1.0.7): flush an open FATAL/ANR block first — the
+                // old code returned the death immediately and left the
+                // block open to absorb later lines, so one crash was
+                // recorded twice (HAS_DIED now, a polluted FATAL_EXC or
+                // ANR later). The death is stashed and delivered on the
+                // next feedLine()/flush() (see the pendingCrashes field),
+                // so no event is lost even when the death is for a
+                // different package than the open block. A native block
+                // is deliberately NOT flushed here: its package header
+                // (>>> pkg <<<) may not have arrived yet, and flushing
+                // early would misattribute it.
+                val pending = if (inFatalBlock) flushFatal() else if (inAnrBlock) flushAnr() else null
+                if (pending != null) {
+                    // Fix round (D2): queue BOTH in arrival order —
+                    // the flushed block first, the death behind it —
+                    // and return null, so feedLine() delivers the
+                    // oldest queued crash. Returning the block here
+                    // would let feedLine()'s queue rule stash it
+                    // behind the death and invert the two.
+                    pendingCrashes.addLast(pending)
+                    pendingCrashes.addLast(died)
+                    return null
+                }
+                return died
             }
         }
 
         if (line.contains("AndroidRuntime") && (line.contains("FATAL EXCEPTION") || line.contains("Fatal exception"))) {
-            val pending = if (inNativeBlock) flushNative() else (if (inFatalBlock) flushFatal() else null)
+            val pending = if (inNativeBlock) flushNative() else if (inFatalBlock) flushFatal() else if (inAnrBlock) flushAnr() else null
             inFatalBlock = true
             currentBlockLines.clear()
             currentBlockLines.add(line)
@@ -98,7 +160,82 @@ class LogcatParser {
             return pending
         }
 
+        // ANR (v1.0.7): ActivityManager logs "ANR in <package>" when an
+        // app stops responding — the biggest detection gap vs LogFox
+        // (RESEARCH-1.0.6 D18/C1, P1). The "ActivityManager" requirement
+        // mirrors the "has died" check and keeps stray "ANR in" text
+        // from other tags out. Inside a native block the line is just
+        // block content; inside a fatal block the E1 terminator below
+        // ends the block first and this line is re-fed, so it opens an
+        // ANR block there too. A line with no extractable package
+        // ("ANR in" alone) is noise, not an event.
+        if (line.contains("ActivityManager") && line.contains("ANR in ")) {
+            if (!inFatalBlock && !inNativeBlock) {
+                val pkgMatch = Regex("ANR in ([a-zA-Z0-9_.]+)").find(line)
+                if (pkgMatch == null) return null
+                val pending = if (inAnrBlock) flushAnr() else null
+                inAnrBlock = true
+                currentBlockLines.clear()
+                currentBlockLines.add(line)
+                currentPkg = pkgMatch.groupValues[1]
+                currentAnrReason = ""
+                extractAnrReason(line)
+                return pending
+            }
+        }
+
+        if (inAnrBlock) {
+            currentBlockLines.add(line)
+            extractAnrReason(line)
+            // The reason usually arrives within 2-3 lines; flush as
+            // soon as we have it instead of swallowing the long ANR
+            // dump (CPU usage, traces) that follows.
+            if (currentAnrReason.isNotBlank()) {
+                return flushAnr()
+            }
+            if (line.isBlank() || currentBlockLines.size >= 20) {
+                return flushAnr()
+            }
+            return null
+        }
+
         if (inFatalBlock) {
+            // E1 (v1.0.7): a real terminator. Threadtime lines are never
+            // blank, so the blank-line terminator below almost never
+            // fires in a live stream and a busy stream could swallow
+            // ~190 unrelated lines into rawLog. Every line of a real
+            // fatal trace is logged under the AndroidRuntime tag, so the
+            // first line from another tag ends the block — flushed
+            // BEFORE the foreign line is added, and the line is then fed
+            // again so it can start its own event (has-died / ANR / a
+            // new FATAL block). The researcher's message-shape rule
+            // ("at " / "Caused by:" / "... N more") does not fit here:
+            // the parser sees full threadtime lines, whose message part
+            // starts after the timestamp and tag — the tag is the
+            // discriminator that survives the format. The blank-line /
+            // 200-line caps stay as backstops. Known trade-off: an
+            // app-printed stack trace (System.err tag) interleaved
+            // inside the runtime trace would end the block early; the
+            // exception type/message are already captured from the
+            // exception line, so the diagnosis survives and only the
+            // tail of rawLog is lost.
+            // Fix round (D1): the tag is PARSED from the threadtime
+            // line (the field between the log level and the ":"),
+            // not substring-matched over the whole line — a foreign
+            // line whose message merely mentions "AndroidRuntime"
+            // (e.g. "saw AndroidRuntime crash earlier today" from
+            // SomeApp) ends the block instead of being swallowed
+            // into rawLog. Lines that do not match threadtime shape
+            // at all (blank / malformed / short) have no parseable
+            // tag, so they end the block — exactly as the old
+            // contains() check did for them (it could never match
+            // them either). The System.err trade-off above is
+            // unchanged: a System.err line still ends the block.
+            if (threadtimeTag(line) != "AndroidRuntime") {
+                val flushed = flushFatal()
+                feedLineInternal(line, now)
+                return flushed
+            }
             currentBlockLines.add(line)
 
             if (line.contains("Process:")) {
@@ -134,14 +271,30 @@ class LogcatParser {
 
     fun checkTimeout(): ParsedCrash? {
         val now = System.currentTimeMillis()
-        if ((inFatalBlock || inNativeBlock) && now - lastLineTime > 2000) {
+        if ((inFatalBlock || inNativeBlock || inAnrBlock) && now - lastLineTime > 2000) {
             return flush()
         }
         return null
     }
 
     fun flush(): ParsedCrash? {
-        return if (inNativeBlock) flushNative() else if (inFatalBlock) flushFatal() else null
+        // E3: with no block open, deliver a stashed death (e.g. at
+        // onDestroy/scan flush, so it is never lost at shutdown).
+        // D2 fix: oldest first here too — a queued death always
+        // arrived before any block still open (a death is only queued
+        // when a FATAL/ANR block is flushed, and a new block can only
+        // open after that), so a flushed block is stashed behind the
+        // queue instead of jumping it. checkTimeout() inherits this
+        // through flush().
+        val block = if (inNativeBlock) flushNative() else if (inFatalBlock) flushFatal() else if (inAnrBlock) flushAnr() else null
+        if (block != null) {
+            if (pendingCrashes.isNotEmpty()) {
+                pendingCrashes.addLast(block)
+                return pendingCrashes.removeFirstOrNull()
+            }
+            return block
+        }
+        return pendingCrashes.removeFirstOrNull()
     }
 
     private fun flushFatal(): ParsedCrash {
@@ -170,6 +323,44 @@ class LogcatParser {
             signal = "NATIVE",
             exceptionType = "NativeCrash (SIGSEGV/SIGABRT)",
             exceptionMessage = "Native crash detected",
+            rawLog = raw.take(32768)
+        )
+    }
+
+    // D1 fix (v1.0.7 fix round): parse the TAG field out of a
+    // threadtime line — "MM-DD HH:MM:SS.mmm  PID  TID L TAG: message"
+    // — and return it, or null when the line does not match that shape
+    // at all (blank / malformed / short). A null tag is never equal to
+    // "AndroidRuntime", so such a line ends a FATAL block.
+    private fun threadtimeTag(line: String): String? {
+        val match = threadtimeTagRegex.find(line) ?: return null
+        return match.groupValues[1].trim()
+    }
+
+    // "Reason: <text>" rides on the line after the ANR header (and, in
+    // some formats, on the ANR line itself). First reason wins; later
+    // lines of the dump never overwrite it.
+    private fun extractAnrReason(line: String) {
+        if (currentAnrReason.isNotBlank()) return
+        val match = Regex("Reason:\\s*(.*)").find(line)
+        if (match != null) {
+            currentAnrReason = match.groupValues[1].trim().take(1000)
+        }
+    }
+
+    private fun flushAnr(): ParsedCrash {
+        inAnrBlock = false
+        val raw = currentBlockLines.joinToString("\n")
+        val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.app"
+        currentPkg = ""
+        val reason = currentAnrReason
+        currentAnrReason = ""
+        currentBlockLines.clear()
+        return ParsedCrash(
+            packageName = pkg,
+            signal = "ANR",
+            exceptionType = "ApplicationNotResponding",
+            exceptionMessage = if (reason.isNotBlank()) reason else "Application not responding",
             rawLog = raw.take(32768)
         )
     }
