@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
                 val allCrashes by viewModel.allCrashes.collectAsState(initial = emptyList())
                 val updateInfo by viewModel.updateInfo.collectAsState()
                 val manualCheckResult by viewModel.manualCheckResult.collectAsState()
+                val manualCheckSeq by viewModel.manualCheckSeq.collectAsState()
 
                 var currentTab by remember { mutableStateOf(0) }
                 var selectedAppPkg by remember { mutableStateOf<String?>(null) }
@@ -221,6 +222,7 @@ class MainActivity : ComponentActivity() {
                                             onClearCrashes = { viewModel.clearAllCrashes() },
                                             onCheckManualUpdate = { viewModel.checkManualUpdate() },
                                             manualCheckResult = manualCheckResult,
+                                            manualCheckSeq = manualCheckSeq,
                                             onClearManualCheckResult = { viewModel.clearManualCheckResult() }
                                         )
                                     }
