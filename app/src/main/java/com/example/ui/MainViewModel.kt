@@ -2,19 +2,33 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.CrashDatabase
 import com.example.data.CrashEntity
+import com.example.data.CrashExport
+import com.example.data.CrashExportEntry
+import com.example.data.DeviceInfo
 import com.example.data.PreferencesManager
 import com.example.data.UpdateChecker
+import com.example.engine.DiagnosisEngine
 import com.example.service.MonitorService
+import com.example.service.ScanStatusTracker
 import com.example.service.ShizukuManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = CrashDatabase.getDatabase(application).crashDao()
@@ -44,6 +58,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // values into one emission.
     private val _manualCheckSeq = MutableStateFlow(0L)
     val manualCheckSeq: StateFlow<Long> = _manualCheckSeq.asStateFlow()
+
+    // 307 (v1.0.8): true while a MANUAL update check is in flight.
+    // SettingsScreen disables its button and shows "جارٍ الفحص…"
+    // while this is true, and checkManualUpdate() ignores taps while
+    // a check is already running. The automatic check never touches
+    // it — it runs at startup, before the user can see the button.
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
 
     init {
         checkShizukuStatus()
@@ -75,8 +97,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isMonitoring.value = false
     }
 
+    // 308 (v1.0.8): the scan now reports its outcome through
+    // ScanStatusTracker (rendered under the button in AppLogsScreen).
+    // The count is new crash rows recorded while the scan ran
+    // (snapshot before vs ~4 s after — the service's scan flush
+    // fires 1 s after the logcat read, and the read itself takes a
+    // moment on a busy log). A second tap while a scan is running is
+    // ignored. Without Shizuku the scan cannot run at all, so it
+    // reports Failed immediately instead of silently doing nothing.
     fun scanLast5Mins(context: Context) {
-        MonitorService.scanLast5Mins(context)
+        if (ScanStatusTracker.status.value is ScanStatusTracker.ScanStatus.Scanning) return
+        viewModelScope.launch {
+            if (!_shizukuReady.value) {
+                ScanStatusTracker.reportFailed("تعذّر الفحص — Shizuku غير جاهز")
+                return@launch
+            }
+            val before = allCrashes.first().size
+            ScanStatusTracker.reportScanning()
+            MonitorService.scanLast5Mins(context)
+            delay(4000L)
+            val after = allCrashes.first().size
+            ScanStatusTracker.reportFinished((after - before).coerceAtLeast(0))
+        }
     }
 
     fun clearAllCrashes() {
@@ -93,6 +135,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun checkForUpdates(forceManual: Boolean) {
         viewModelScope.launch {
+            // 307 (v1.0.8): the progress flag is set for manual checks
+            // only, and cleared in `finally` so a failure cannot leave
+            // the button disabled forever.
+            if (forceManual) _isCheckingUpdate.value = true
+            try {
             when (val result = UpdateChecker.checkForUpdate(getApplication(), forceManual)) {
                 is UpdateChecker.UpdateCheckResult.UpdateAvailable -> {
                     _updateInfo.value = result.info
@@ -118,11 +165,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _updateInfo.value = null
                 }
             }
+            } finally {
+                if (forceManual) _isCheckingUpdate.value = false
+            }
         }
     }
 
     fun checkManualUpdate() {
+        // 307 (v1.0.8): ignore taps while a manual check is already
+        // running — without this, rapid taps stacked network calls
+        // (the O1 sequence fixed the Toast, not the waiting).
+        if (_isCheckingUpdate.value) return
         checkForUpdates(true)
+    }
+
+    // P4 (v1.0.8): export all recorded crashes + device info as a
+    // ZIP and share it. The ZIP is built on IO (CrashExport is pure),
+    // written to the app's cache dir, and shared through a
+    // FileProvider with a one-shot read grant — no new permission,
+    // no file left in shared storage (cache files are the app's own
+    // and the OS may reclaim them). Failures Toast instead of
+    // crashing: a failed export must never lose the crash list.
+    fun exportCrashesAsZip(context: Context, crashes: List<CrashEntity>) {
+        viewModelScope.launch {
+            try {
+                val deviceInfo = DeviceInfo(
+                    manufacturer = Build.MANUFACTURER ?: "unknown",
+                    model = Build.MODEL ?: "unknown",
+                    brand = Build.BRAND ?: "unknown",
+                    androidRelease = Build.VERSION.RELEASE ?: "unknown",
+                    sdkInt = Build.VERSION.SDK_INT,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    appBuild = BuildConfig.VERSION_CODE
+                )
+                val entries = crashes.map { crash ->
+                    CrashExportEntry(
+                        packageName = crash.packageName,
+                        appLabel = crash.appLabel,
+                        detectedAt = crash.detectedAt,
+                        signal = crash.signal,
+                        exceptionType = crash.exceptionType,
+                        exceptionMessage = crash.exceptionMessage,
+                        diagnosisReason = DiagnosisEngine.diagnose(
+                            crash.exceptionType, crash.exceptionMessage, crash.signal
+                        ).reasonAr,
+                        repeatCount = crash.repeatCount,
+                        rawLog = crash.rawLog
+                    )
+                }
+                val zipBytes = withContext(Dispatchers.IO) {
+                    CrashExport.buildExportZip(entries, deviceInfo)
+                }
+                val file = withContext(Dispatchers.IO) {
+                    File(context.cacheDir, "crash-diagnoser-export-${System.currentTimeMillis()}.zip").apply {
+                        writeBytes(zipBytes)
+                    }
+                }
+                val uri = FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", file
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "سجل أعطال مشخّص الكراش")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "تصدير سجل الأعطال"))
+            } catch (e: Exception) {
+                Toast.makeText(context, "تعذّر إنشاء ملف التصدير", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     // Sets the manual-check message and bumps the sequence so the UI
