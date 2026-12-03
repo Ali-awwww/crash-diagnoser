@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P4 (v1.0.8): FileProvider paths for the ZIP export — only the
+     app's cache dir, where export files are written. Nothing else is
+     shared. -->
+<paths>
+    <cache-path name="exports" path="." />
+</paths>
