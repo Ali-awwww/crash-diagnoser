@@ -115,6 +115,14 @@ fun SettingsScreen(
                         Text(text = "مسح سجل الكراشات", color = CyberError, fontSize = 15.sp)
                     }
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                // 345 (v1.0.9): the 100-row cap is visible now — the
+                // trim used to delete the oldest crashes silently.
+                Text(
+                    text = "يُحتفظ بآخر 100 كراش فقط — عند بلوغ الحد يُحذف الأقدم تلقائياً.",
+                    color = CyberTextSecondary,
+                    fontSize = 13.sp
+                )
             }
         }
 
