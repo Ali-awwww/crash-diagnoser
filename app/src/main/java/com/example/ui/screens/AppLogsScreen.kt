@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.CrashEntity
 import com.example.engine.DiagnosisEngine
 import com.example.service.LogActivityTracker
+import com.example.service.ScanStatusTracker
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -35,6 +36,10 @@ fun AppLogsScreen(
 ) {
     val appCrashes = crashes.filter { it.packageName == packageName }
     val lastLogTime by LogActivityTracker.lastLogTime.collectAsState()
+    // 308 (v1.0.8): the outcome of the last "scan last 5 minutes"
+    // run — scanning / found N / none / failed — rendered under the
+    // button so success, emptiness and failure are distinguishable.
+    val scanStatus by ScanStatusTracker.status.collectAsState()
     var currentTime by remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
@@ -125,10 +130,52 @@ fun AppLogsScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = onScanLast5Mins,
+                        // 308 (v1.0.8): no second scan while one is
+                        // running — the ViewModel ignores it too, but
+                        // the disabled button says so on screen.
+                        enabled = scanStatus !is ScanStatusTracker.ScanStatus.Scanning,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text("فحص آخر 5 دقائق", color = CyberPrimary)
+                    }
+                    // 308 (v1.0.8): the scan's result, in words.
+                    // Before this the button had no reaction at all:
+                    // success, emptiness and failure looked identical.
+                    when (val status = scanStatus) {
+                        is ScanStatusTracker.ScanStatus.Scanning -> {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    color = CyberPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "جارٍ فحص آخر 5 دقائق…",
+                                    color = CyberTextSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        is ScanStatusTracker.ScanStatus.Finished -> {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = ScanStatusTracker.describe(status),
+                                color = CyberTextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                        is ScanStatusTracker.ScanStatus.Failed -> {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = ScanStatusTracker.describe(status),
+                                color = CyberError,
+                                fontSize = 13.sp
+                            )
+                        }
+                        else -> {}
                     }
                 }
             }
