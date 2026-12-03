@@ -40,8 +40,8 @@ class MonitorService : Service() {
     // handleParsedCrash runs outside parserMutex, so two batches could
     // otherwise interleave their writes and swap detectedAt order — and
     // two identical crashes could both miss each other in
-    // findRecentSimilar and insert duplicate rows instead of one row
-    // with repeatCount 2. With this mutex the dedup check, the insert
+    // findRecentByPackageAndType and insert duplicate rows instead of
+    // one row with repeatCount 2. With this mutex the dedup check, the insert
     // (or increment) and the notification are one atomic unit, and
     // detectedAt is stamped inside the lock so list order follows
     // write order. Never held while parserMutex is held (and vice
@@ -54,6 +54,8 @@ class MonitorService : Service() {
     private val maxRetries = 3
     private var targetPackage: String? = null
     private var pendingScan = false
+    // 352 (v1.0.9): the periodic timeout sweep (D4/P3) — see onCreate.
+    private var timeoutCheckJob: Job? = null
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         Log.d(TAG, "Shizuku binder received")
@@ -139,6 +141,17 @@ class MonitorService : Service() {
                 }
             }
         } else {
+            // 335 (v1.0.9): reconnects exhausted — stop, but not
+            // silently. Before this the service stopped and
+            // `_isMonitoring` stayed true, so the UI kept saying
+            // "المراقبة تعمل" for a dead service. The notification
+            // is the user-visible half; MonitorStoppedTracker is
+            // the in-app half (the ViewModel clears its flag from
+            // it). This fires ONLY on the reconnect loop giving up
+            // — not on a binder death (that is P2 / item 350, which
+            // needs a design decision + a device and stays forbidden).
+            showMonitoringStoppedNotification()
+            MonitorStoppedTracker.reportStopped()
             stopSelf()
         }
     }
@@ -154,10 +167,62 @@ class MonitorService : Service() {
         startForeground(1, createMonitorNotification())
         Shizuku.addBinderReceivedListener(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
+        // 352 (v1.0.9): a crash that is the LAST thing in the log
+        // used to sit unflushed in the parser forever on a quiet
+        // stream — checkTimeout() only ran when a batch arrived
+        // (D4), and drainQueued() only ran at the end of a batch
+        // (F1). This 2-second sweep flushes a timed-out open block
+        // (and anything queued behind it) even with no lines
+        // arriving at all. It runs under parserMutex like every
+        // other parser access, applies the target filter like the
+        // live path, and is cancelled at the start of onDestroy so
+        // it cannot deliver after the destroy flush.
+        timeoutCheckJob = serviceScope.launch {
+            while (isActive) {
+                delay(2000L)
+                val found = parserMutex.withLock {
+                    val out = mutableListOf<com.example.engine.ParsedCrash>()
+                    parser.checkTimeout()?.let { out.add(it) }
+                    out.addAll(parser.drainQueued())
+                    out
+                }
+                for (parsed in found) {
+                    if (matchesTarget(parsed)) {
+                        handleParsedCrash(parsed)
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.getStringExtra("target_package")?.let { targetPackage = it }
+        // 336 (v1.0.9): a target change resets the parser — a
+        // half-open block for the old app must not absorb the new
+        // app's lines, and a death queued for the old app must not
+        // be delivered as the new target's. tryLock first: in the
+        // common case (no batch in flight) the reset is synchronous
+        // on this call, before the user service is retargeted below;
+        // if a batch holds the mutex, the reset is queued behind it
+        // on the same lock instead of racing it. A start with the
+        // SAME target (e.g. the scan intent, which carries no target
+        // extra) does not reset — nothing changed.
+        val newTarget = intent?.getStringExtra("target_package")
+        if (newTarget != null && newTarget != targetPackage) {
+            targetPackage = newTarget
+            if (parserMutex.tryLock()) {
+                try {
+                    parser.reset()
+                } finally {
+                    parserMutex.unlock()
+                }
+            } else {
+                serviceScope.launch {
+                    parserMutex.withLock { parser.reset() }
+                }
+            }
+        } else if (newTarget != null) {
+            targetPackage = newTarget
+        }
         if (logcatService != null) {
             try {
                 logcatService?.setTargetPackage(targetPackage)
@@ -220,13 +285,26 @@ class MonitorService : Service() {
     private suspend fun handleParsedCrashLocked(parsed: com.example.engine.ParsedCrash) {
         val dao = CrashDatabase.getDatabase(applicationContext).crashDao()
         val now = System.currentTimeMillis()
-        // 303 (v1.0.8): the dedup window is 5 minutes now, not 10
-        // seconds — see CrashDedup. A re-scan replays the last 5
-        // minutes of logcat, so with the old window every crash in
-        // it was re-inserted as a new row.
+        // 303 (v1.0.8) as refined by 339 (v1.0.9): the dedup window
+        // is 24 hours now — see CrashDedup. A re-scan replays the
+        // last 5 minutes of logcat, so a re-read crash (identical
+        // signature) is recognised as the same row. The lookup
+        // returns EVERY recent same-type row; the repeat is the one
+        // whose signature (package + type + first two `at ` frames)
+        // matches. A same-type row with a different signature is a
+        // different crash and opens its own row.
         val recentWindow = com.example.data.CrashDedup.windowStart(now)
-
-        val existing = dao.findRecentSimilar(parsed.packageName, parsed.exceptionType, recentWindow)
+        val signature = com.example.data.CrashSignature.signature(
+            parsed.packageName, parsed.exceptionType, parsed.rawLog
+        )
+        val candidates = dao.findRecentByPackageAndType(
+            parsed.packageName, parsed.exceptionType, recentWindow
+        )
+        val existing = candidates.firstOrNull {
+            com.example.data.CrashSignature.signature(
+                it.packageName, it.exceptionType, it.rawLog
+            ) == signature
+        }
         val diagnosis = DiagnosisEngine.diagnose(parsed.exceptionType, parsed.exceptionMessage, parsed.signal)
         val appLabel = getAppLabel(parsed.packageName)
 
@@ -237,7 +315,11 @@ class MonitorService : Service() {
             // notification re-uses the row's id, updating the one
             // notification in place instead of stacking.
             val newCount = com.example.data.CrashDedup.newRepeatCount(existing.repeatCount)
-            dao.incrementRepeat(existing.id, now, parsed.rawLog)
+            // 338 (v1.0.9): the repeat keeps the LONGER rawLog —
+            // the original evidence is never replaced by a shorter
+            // re-read (see CrashDedup.keepRawLog).
+            val keptRawLog = com.example.data.CrashDedup.keepRawLog(existing.rawLog, parsed.rawLog)
+            dao.incrementRepeat(existing.id, now, keptRawLog)
             showRepeatCrashNotification(appLabel, diagnosis.reasonAr, newCount, existing.id)
         } else {
             val entity = CrashEntity(
@@ -287,6 +369,32 @@ class MonitorService : Service() {
             .setContentIntent(pi)
             .setOngoing(true)
             .build()
+    }
+
+    // 335 (v1.0.9): the "monitoring stopped" notification — posted
+    // once, when reconnects are exhausted. High importance: the user
+    // must notice that crash monitoring is off, not discover it
+    // later. Tapping it opens the app so monitoring can be restarted.
+    // Fixed id (not a crash row id) so a repeat stop updates this one
+    // notification instead of stacking.
+    private fun showMonitoringStoppedNotification() {
+        val intent = Intent(this, MainActivity::class.java)
+        val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(this, CHANNEL_CRASH)
+            .setContentTitle("توقفت المراقبة")
+            .setContentText("تعذّر إعادة الاتصال بـ Shizuku بعد 3 محاولات — افتح التطبيق وأعد تشغيل المراقبة")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "تعذّر إعادة الاتصال بـ Shizuku بعد 3 محاولات — افتح التطبيق وأعد تشغيل المراقبة"
+                )
+            )
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(MONITOR_STOPPED_NOTIFICATION_ID, notification)
     }
 
     private fun showCrashNotification(appLabel: String, reason: String, crashId: Long) {
@@ -362,6 +470,10 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // 352 (v1.0.9): stop the timeout sweep first — it must not
+        // deliver a crash after the destroy flush below.
+        timeoutCheckJob?.cancel()
+        timeoutCheckJob = null
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         // Flush under the same mutex: a batch being parsed concurrently
@@ -397,6 +509,8 @@ class MonitorService : Service() {
         private const val TAG = "MonitorService"
         private const val CHANNEL_MONITOR = "monitor_channel"
         private const val CHANNEL_CRASH = "crash_channel"
+        // 335 (v1.0.9): fixed id for the monitoring-stopped notice.
+        private const val MONITOR_STOPPED_NOTIFICATION_ID = 9001
 
         fun start(context: Context, targetPackage: String? = null) {
             val intent = Intent(context, MonitorService::class.java).apply {
