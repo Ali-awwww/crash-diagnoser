@@ -79,10 +79,19 @@ class MonitorService : Service() {
                         parser.feedLine(line)?.let { found.add(it) }
                     }
                     parser.checkTimeout()?.let { found.add(it) }
+                    // F1 (v1.0.8): feedLine() returns at most one crash
+                    // per call, so the queue can still hold a crash
+                    // that arrived behind a fresh result in this batch
+                    // — drain it now, in order, instead of waiting
+                    // for the next batch (on a quiet stream the next
+                    // batch might never come). drainQueued() never
+                    // flushes an open block, so a trace still
+                    // arriving is not split.
+                    found.addAll(parser.drainQueued())
                     found
                 }
                 for (parsed in parsedCrashes) {
-                    if (targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage) {
+                    if (matchesTarget(parsed)) {
                         handleParsedCrash(parsed)
                     }
                 }
@@ -191,17 +200,45 @@ class MonitorService : Service() {
         }
     }
 
+    // The target-package filter, in one place (v1.0.8): the live
+    // callback, the scan flush and the onDestroy flush all use this
+    // exact rule — a crash is recorded only when no target is set
+    // (global mode) or its package equals the target exactly.
+    // D21 DECISION (v1.0.8, recorded in BUILD-1.0.8.md): the
+    // onDestroy flush now applies this filter too — before, a
+    // foreign-package crash found at shutdown was recorded even in
+    // per-app mode, contradicting the live path. A foreign crash
+    // found at destroy is DROPPED, exactly as on the live path: in
+    // per-app mode the contract is "only this app's crashes", and the
+    // shutdown path must not violate it. (The parser's own package
+    // matching is exact everywhere already; the filter's substring
+    // match was item 311, fixed in LogcatLineFilter.)
+    private fun matchesTarget(parsed: com.example.engine.ParsedCrash): Boolean {
+        return targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage
+    }
+
     private suspend fun handleParsedCrashLocked(parsed: com.example.engine.ParsedCrash) {
         val dao = CrashDatabase.getDatabase(applicationContext).crashDao()
         val now = System.currentTimeMillis()
-        val recentWindow = now - 10000
+        // 303 (v1.0.8): the dedup window is 5 minutes now, not 10
+        // seconds — see CrashDedup. A re-scan replays the last 5
+        // minutes of logcat, so with the old window every crash in
+        // it was re-inserted as a new row.
+        val recentWindow = com.example.data.CrashDedup.windowStart(now)
 
         val existing = dao.findRecentSimilar(parsed.packageName, parsed.exceptionType, recentWindow)
         val diagnosis = DiagnosisEngine.diagnose(parsed.exceptionType, parsed.exceptionMessage, parsed.signal)
         val appLabel = getAppLabel(parsed.packageName)
 
         if (existing != null) {
+            // 304 (v1.0.8): a repeat IS notified — the setting
+            // promises "notify on every crash" (see CrashDedup for
+            // the decision). The new count is existing + 1; the
+            // notification re-uses the row's id, updating the one
+            // notification in place instead of stacking.
+            val newCount = com.example.data.CrashDedup.newRepeatCount(existing.repeatCount)
             dao.incrementRepeat(existing.id, now, parsed.rawLog)
+            showRepeatCrashNotification(appLabel, diagnosis.reasonAr, newCount, existing.id)
         } else {
             val entity = CrashEntity(
                 packageName = parsed.packageName,
@@ -273,15 +310,46 @@ class MonitorService : Service() {
         manager.notify(crashId.toInt(), notification)
     }
 
+    // 304 (v1.0.8): the repeat notification. Same notification id
+    // as the original crash (the row id), so it updates the existing
+    // notification in place — a crash loop updates one notification,
+    // it never stacks one per repeat. Honors the same setting as a
+    // first crash: with notifications off, repeats stay silent too.
+    private fun showRepeatCrashNotification(appLabel: String, reason: String, repeatCount: Int, crashId: Long) {
+        val prefs = com.example.data.PreferencesManager.isNotifyCrashEnabled(this)
+        if (!prefs) return
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = "ACTION_CRASH_DETAIL"
+            putExtra("CRASH_ID", crashId)
+        }
+        val pi = PendingIntent.getActivity(this, crashId.toInt(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = NotificationCompat.Builder(this, CHANNEL_CRASH)
+            .setContentTitle(com.example.data.CrashDedup.repeatTitle(appLabel))
+            .setContentText(com.example.data.CrashDedup.repeatText(repeatCount, reason))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(com.example.data.CrashDedup.repeatText(repeatCount, reason)))
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(crashId.toInt(), notification)
+    }
+
     private fun scanLast5Mins() {
         try {
             logcatService?.scanLast5Mins()
             serviceScope.launch {
                 delay(1000L)
-                val pending = parserMutex.withLock { parser.flush() }
-                if (pending != null) {
-                    if (targetPackage == null || targetPackage!!.isEmpty() || pending.packageName == targetPackage) {
-                        handleParsedCrash(pending)
+                // F1 (v1.0.8): drain EVERYTHING the parser holds, not
+                // one flush() — the destroy/scan paths no longer
+                // depend on the single-item assumption (see the
+                // flushAll note in LogcatParser). The target filter
+                // applies here as on the live path.
+                val pending = parserMutex.withLock { parser.flushAll() }
+                for (crash in pending) {
+                    if (matchesTarget(crash)) {
+                        handleParsedCrash(crash)
                     }
                 }
             }
@@ -300,10 +368,16 @@ class MonitorService : Service() {
         // must finish first, so onDestroy cannot steal a half-fed block.
         // The lock is only held for the flush itself, never for the DB
         // write in handleParsedCrash (see the field comment).
-        val pending = runBlocking { parserMutex.withLock { parser.flush() } }
-        if (pending != null) {
-            runBlocking {
-                handleParsedCrash(pending)
+        // F1 + D21 (v1.0.8): drain EVERYTHING queued (flushAll), and
+        // apply the target-package filter like the live path — a
+        // foreign-package crash found at destroy is dropped, not
+        // recorded (see matchesTarget for the decision record).
+        val pending = runBlocking { parserMutex.withLock { parser.flushAll() } }
+        runBlocking {
+            for (crash in pending) {
+                if (matchesTarget(crash)) {
+                    handleParsedCrash(crash)
+                }
             }
         }
         try {
