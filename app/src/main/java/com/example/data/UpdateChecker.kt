@@ -105,11 +105,22 @@ object UpdateChecker {
             val appsArray = json.optJSONArray("apps") ?: return UpdateCheckResult.Failed
 
             var remoteTag = ""
+            // 340 (v1.0.9): the real release notes and APK link ride
+            // in the same object — they were ignored before, so the
+            // banner showed a fixed "تحديث جديد متوفر في المعرض"
+            // and the "تحديث" button opened the showcase home page
+            // instead of the APK. Missing/blank fields fall back to
+            // the old fixed texts, so an older or thinner API shape
+            // still shows a working banner (never Failed for that).
+            var remoteBody = ""
+            var remoteApkUrl = ""
             for (i in 0 until appsArray.length()) {
                 val appObj = appsArray.optJSONObject(i) ?: continue
                 val repo = appObj.optString("repo", "")
                 if (repo.equals(TARGET_REPO, ignoreCase = true)) {
                     remoteTag = appObj.optString("tag", "")
+                    remoteBody = appObj.optString("body", "")
+                    remoteApkUrl = appObj.optString("apkUrl", "")
                     break
                 }
             }
@@ -138,8 +149,8 @@ object UpdateChecker {
                 UpdateCheckResult.UpdateAvailable(
                     UpdateInfo(
                         version = cleanRemoteVersion,
-                        whatsNew = "تحديث جديد متوفر في المعرض",
-                        downloadUrl = "https://apps-showcase.pages.dev"
+                        whatsNew = remoteBody.ifBlank { "تحديث جديد متوفر في المعرض" },
+                        downloadUrl = remoteApkUrl.ifBlank { "https://apps-showcase.pages.dev" }
                     )
                 )
             } else {
@@ -150,6 +161,16 @@ object UpdateChecker {
             return UpdateCheckResult.Failed
         }
     }
+
+    /**
+     * 340 (v1.0.9): "لا تذكّرني اليوم" is honest only when the
+     * dismissal is remembered until tomorrow. Pure date comparison
+     * (yyyy-MM-dd strings compare lexicographically): the banner is
+     * suppressed exactly when the stored dismissal date IS today.
+     * An empty stored date (never dismissed) never suppresses.
+     */
+    fun isDismissedToday(dismissedDate: String, today: String): Boolean =
+        dismissedDate.isNotBlank() && dismissedDate == today
 
     internal fun isNewerVersion(current: String, remote: String): Boolean {
         try {
