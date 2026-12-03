@@ -115,6 +115,37 @@ class LogcatParser {
         }
 
         if (inNativeBlock) {
+            // 331 (v1.0.9): a real terminator, on the E1 pattern.
+            // Tombstone lines are logged under DEBUG (the tombstone
+            // itself) or libc (the "Fatal signal" line); a threadtime
+            // line from any other tag is a different event, so the
+            // native block ends BEFORE the foreign line is added and
+            // the line is re-fed so it can start its own event — a
+            // FATAL/ANR line inside a native block used to be
+            // swallowed into rawLog and never diagnosed. Lines with
+            // no parseable tag are kept as block content (test
+            // fixtures and malformed lines have none). The re-fed
+            // line can only return a crash when it is a "has died"
+            // line (every other opener returns null with no block
+            // open); that death is queued BEHIND the flushed native
+            // block (the D2 arrival-order rule) instead of being
+            // dropped or jumping it. Blank / 200-line caps stay as
+            // backstops below. Honest limit: the DEBUG+libc tag set
+            // is the AOSP tombstone shape, unconfirmed on Infinix/XOS
+            // (item 358) — if XOS logs tombstone lines under another
+            // tag, the block ends early and only the rawLog tail is
+            // lost (type/message are already captured).
+            val tag = threadtimeTag(line)
+            if (tag != null && tag != "DEBUG" && tag != "libc") {
+                val flushed = flushNative()
+                val fresh = feedLineInternal(line, now)
+                if (fresh != null) {
+                    pendingCrashes.addLast(flushed)
+                    pendingCrashes.addLast(fresh)
+                    return null
+                }
+                return flushed
+            }
             currentBlockLines.add(line)
             // Check package name anywhere inside native block lines (e.g. pid: ..., name: ... >>> package <<<)
             if (currentPkg.isEmpty() && line.contains(">>>") && line.contains("<<<")) {
@@ -134,7 +165,10 @@ class LogcatParser {
             return null
         }
 
-        if (line.contains("ActivityManager") && line.contains("has died")) {
+        // 330 (v1.0.9): the tag is PARSED (threadtimeTag), not
+        // substring-matched — a foreign line whose message merely
+        // mentions ActivityManager must not open a death event.
+        if (threadtimeTag(line) == "ActivityManager" && line.contains("has died")) {
             val match = Regex("Process\\s+([a-zA-Z0-9_.]+)\\s*\\(pid\\s+\\d+\\)\\s+has died").find(line)
             if (match != null) {
                 val pkg = match.groupValues[1]
@@ -172,7 +206,10 @@ class LogcatParser {
             }
         }
 
-        if (line.contains("AndroidRuntime") && (line.contains("FATAL EXCEPTION") || line.contains("Fatal exception"))) {
+        // 330 (v1.0.9): the tag is PARSED (threadtimeTag) — see the
+        // has-died opener above; a foreign line mentioning
+        // "AndroidRuntime" in its message must not open a block.
+        if (threadtimeTag(line) == "AndroidRuntime" && (line.contains("FATAL EXCEPTION") || line.contains("Fatal exception"))) {
             val pending = if (inNativeBlock) flushNative() else if (inFatalBlock) flushFatal() else if (inAnrBlock) flushAnr() else null
             inFatalBlock = true
             currentBlockLines.clear()
@@ -193,7 +230,9 @@ class LogcatParser {
         // ends the block first and this line is re-fed, so it opens an
         // ANR block there too. A line with no extractable package
         // ("ANR in" alone) is noise, not an event.
-        if (line.contains("ActivityManager") && line.contains("ANR in ")) {
+        // 330 (v1.0.9): the tag is PARSED (threadtimeTag) — an
+        // "ANR in" line from any other tag is noise, not an event.
+        if (threadtimeTag(line) == "ActivityManager" && line.contains("ANR in ")) {
             if (!inFatalBlock && !inNativeBlock) {
                 val pkgMatch = Regex("ANR in ([a-zA-Z0-9_.]+)").find(line)
                 if (pkgMatch == null) return null
@@ -204,6 +243,23 @@ class LogcatParser {
                 currentPkg = pkgMatch.groupValues[1]
                 currentAnrReason = ""
                 extractAnrReason(line)
+                // 349 (v1.0.9): the Reason: may ride ON the ANR line
+                // itself ("ANR in <pkg> Reason: ...") — flush at once
+                // instead of waiting for a later line that may never
+                // come. With a previous open ANR block (pending), BOTH
+                // are queued in arrival order and null is returned
+                // (the D2 rule): returning pending here would let
+                // feedLine()'s queue rule stash it BEHIND the fresh
+                // one and invert the two.
+                if (currentAnrReason.isNotBlank()) {
+                    val fresh = flushAnr()
+                    if (pending != null) {
+                        pendingCrashes.addLast(pending)
+                        pendingCrashes.addLast(fresh)
+                        return null
+                    }
+                    return fresh
+                }
                 return pending
             }
         }
@@ -273,7 +329,14 @@ class LogcatParser {
                 // F-B1 fix round: '$' in the class, so nested class
                 // names (android.content.res.Resources$NotFoundException)
                 // survive intact instead of truncating at the '$'.
-                val excMatch = Regex("([a-zA-Z0-9_.$]+(?:Exception|Error)):\\s*(.*)").find(line)
+                // 332 (v1.0.9): the ": message" part is optional
+                // and the match is anchored at end of line — a bare
+                // exception type ("java.lang.XException" with no
+                // colon) is accepted instead of falling through to
+                // RuntimeException, and the anchor keeps a mid-line
+                // "...Exception..." word (e.g. inside an "at " line)
+                // from being captured as the type.
+                val excMatch = Regex("([a-zA-Z0-9_.$]+(?:Exception|Error))(?:\\:\\s*(.*))?\\s*$").find(line)
                 if (excMatch != null) {
                     val type = excMatch.groupValues[1]
                     val msg = excMatch.groupValues[2]
@@ -294,6 +357,26 @@ class LogcatParser {
         }
 
         return null
+    }
+
+    // 336 (v1.0.9): drop ALL parser state — open blocks, queued
+    // crashes, captured package/type/reason. Called when the target
+    // package changes (MonitorService retarget path): without it, a
+    // half-open block for app A keeps absorbing app B's lines after
+    // retargeting, and a death queued for A is delivered as if it
+    // belonged to the new target.
+    fun reset() {
+        inFatalBlock = false
+        inNativeBlock = false
+        inAnrBlock = false
+        currentAnrReason = ""
+        pendingCrashes.clear()
+        currentBlockLines.clear()
+        currentPkg = ""
+        currentExceptionType = ""
+        currentExceptionMessage = ""
+        deepestCausedByExc = ""
+        lastLineTime = 0L
     }
 
     fun checkTimeout(): ParsedCrash? {
