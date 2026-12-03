@@ -13,13 +13,16 @@ import kotlinx.coroutines.flow.asStateFlow
  * them under the scan button.
  *
  * Honest limit, stated openly: the "found N" count is the number of
- * NEW crash rows recorded while the scan was running (snapshot of the
- * crash list before the scan vs ~4 s later). A live crash arriving
- * in that same window is counted too — the count is "new crashes
- * recorded during the scan", not a forensically exact "crashes found
- * by the scan alone". That is the observable outcome the user asked
- * for (did the scan find anything?), and the imprecision is one
- * crash in a 4-second window at most.
+ * crash rows whose `detectedAt` falls inside the scan window (357,
+ * v1.0.9 — see [countRecordedSince]). A live crash arriving in that
+ * same window is counted too — the count is "crashes recorded during
+ * the scan", not a forensically exact "crashes found by the scan
+ * alone". That is the observable outcome the user asked for (did the
+ * scan find anything?), and the imprecision is one crash in a
+ * 4-second window at most. What the timestamp count FIXED vs the
+ * v1.0.8 size difference: deleting a crash mid-scan no longer
+ * undercounts (a deletion used to cancel a find), and a row whose
+ * insert lands just after the "after" snapshot is no longer missed.
  */
 object ScanStatusTracker {
     sealed class ScanStatus {
@@ -47,6 +50,17 @@ object ScanStatusTracker {
     fun reset() {
         _status.value = ScanStatus.Idle
     }
+
+    /** 357 (v1.0.9): how many crashes were recorded at or after
+     * [since] — the scan's start instant. Counting by `detectedAt`
+     * (stamped at insert time) instead of by list-size difference:
+     * a crash deleted mid-scan no longer cancels a crash found by
+     * the scan, and the count is exact for the window rather than a
+     * net size change. Pure, so it is unit-tested. The remaining
+     * imprecision is documented on the class: a live crash arriving
+     * inside the window is counted too. */
+    fun countRecordedSince(detectedAtList: List<Long>, since: Long): Int =
+        detectedAtList.count { it >= since }
 
     /** The one-line Arabic text shown under the scan button for a
      * finished / failed scan. Pure, so it is unit-tested. */
