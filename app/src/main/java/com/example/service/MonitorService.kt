@@ -36,6 +36,18 @@ class MonitorService : Service() {
     // so a slow write cannot stall the next batch, and onDestroy's
     // runBlocking flush cannot deadlock against a batch held in DB work.
     private val parserMutex = Mutex()
+    // Serializes every DB write for parsed crashes (N4, v1.0.7):
+    // handleParsedCrash runs outside parserMutex, so two batches could
+    // otherwise interleave their writes and swap detectedAt order — and
+    // two identical crashes could both miss each other in
+    // findRecentSimilar and insert duplicate rows instead of one row
+    // with repeatCount 2. With this mutex the dedup check, the insert
+    // (or increment) and the notification are one atomic unit, and
+    // detectedAt is stamped inside the lock so list order follows
+    // write order. Never held while parserMutex is held (and vice
+    // versa — handleParsedCrash is only ever called after the parser
+    // lock is released), so no lock-ordering cycle is possible.
+    private val crashWriteMutex = Mutex()
     private var logcatService: ILogcatService? = null
     private var isBound = false
     private var retryCount = 0
@@ -168,6 +180,18 @@ class MonitorService : Service() {
     }
 
     private suspend fun handleParsedCrash(parsed: com.example.engine.ParsedCrash) {
+        // N4: the whole write (dedup check + insert/increment +
+        // notification) runs under the write mutex — see the field
+        // comment. Mutex fairness queues concurrent batches in arrival
+        // order: a batch cannot start parsing its successor until the
+        // earlier batch released parserMutex, and the earlier batch
+        // reaches this lock first.
+        crashWriteMutex.withLock {
+            handleParsedCrashLocked(parsed)
+        }
+    }
+
+    private suspend fun handleParsedCrashLocked(parsed: com.example.engine.ParsedCrash) {
         val dao = CrashDatabase.getDatabase(applicationContext).crashDao()
         val now = System.currentTimeMillis()
         val recentWindow = now - 10000
