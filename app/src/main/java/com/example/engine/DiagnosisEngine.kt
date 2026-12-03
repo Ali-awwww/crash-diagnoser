@@ -14,6 +14,18 @@ object DiagnosisEngine {
             )
         }
 
+        // ANR (v1.0.7): the app stopped responding — its main thread
+        // is stuck on heavy work or an endless wait. The "ANR in"
+        // logcat line is definitive evidence, so confidence is مؤكد.
+        if (sig == "ANR") {
+            return DiagnosisResult(
+                19,
+                "التطبيق توقّف عن الاستجابة — الخيط الرئيسي مشغول بعمل ثقيل أو بانتظار لا ينتهي",
+                "1. انتظر بضع ثوانٍ فقد يستجيب التطبيق وحده.\n2. إن بقي متجمداً، أغلقه من شاشة التطبيقات الأخيرة وأعد فتحه.\n3. إن تكرر مع تطبيق واحد، حدّثه أو امسح ذاكرته المؤقتة من الإعدادات.",
+                "مؤكد"
+            )
+        }
+
         if (sig == "NATIVE" || exc.contains("sigsegv") || exc.contains("sigabrt") || exc.contains("sigbus")) {
             return DiagnosisResult(
                 16,
