@@ -55,6 +55,26 @@ fun ShizukuPromptScreen(onCheckAgain: () -> Unit) {
                     Text(text = "2. امنح الإذن لهذا التطبيق.", color = CyberTextPrimary, fontSize = 15.sp, modifier = Modifier.padding(vertical = 4.dp))
                 }
             }
+            Spacer(modifier = Modifier.height(16.dp))
+            // 334 (v1.0.9): wireless-debugging pairing mini-guide —
+            // the step users actually get stuck on. Wording checked
+            // against 2026 sources: the PAIRING itself normally
+            // survives a reboot — what repeats after a reboot is
+            // STARTING the service, not pairing from scratch.
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = CyberSurface)
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(text = "إقران Shizuku عبر التصحيح اللاسلكي", color = CyberPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 4.dp))
+                    Text(text = "1. فعّل «خيارات المطوّر» (الإعدادات ← حول الهاتف ← اضغط «رقم البناء» 7 مرات).", color = CyberTextPrimary, fontSize = 14.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    Text(text = "2. خيارات المطوّر ← «تصحيح لاسلكي» ← «إقران جهاز برمز إقران».", color = CyberTextPrimary, fontSize = 14.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    Text(text = "3. أدخل رمز الإقران في تطبيق Shizuku لإتمام الإقران.", color = CyberTextPrimary, fontSize = 14.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(text = "بعد إعادة تشغيل الهاتف: الإقران يبقى محفوظاً عادةً — ما عليك إلا إعادة تشغيل الخدمة: افتح تطبيق Shizuku واضغط «تشغيل». لا حاجة لإعادة الإقران من الصفر إلا إن حُذف الإقران نفسه.", color = CyberPrimary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
+                }
+            }
             Spacer(modifier = Modifier.height(32.dp))
             Button(
                 onClick = {
