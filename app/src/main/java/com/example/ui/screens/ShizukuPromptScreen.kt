@@ -58,7 +58,7 @@ fun ShizukuPromptScreen(onCheckAgain: () -> Unit) {
             Spacer(modifier = Modifier.height(32.dp))
             Button(
                 onClick = {
-                    ShizukuManager.requestPermission(1001)
+                    ShizukuManager.requestPermission(ShizukuManager.PERMISSION_REQUEST_CODE)
                     val intent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
                     if (intent != null) {
                         context.startActivity(intent)
