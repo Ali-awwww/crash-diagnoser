@@ -35,21 +35,10 @@ fun AppLogsScreen(
     onBack: () -> Unit
 ) {
     val appCrashes = crashes.filter { it.packageName == packageName }
-    val lastLogTime by LogActivityTracker.lastLogTime.collectAsState()
     // 308 (v1.0.8): the outcome of the last "scan last 5 minutes"
     // run — scanning / found N / none / failed — rendered under the
     // button so success, emptiness and failure are distinguishable.
     val scanStatus by ScanStatusTracker.status.collectAsState()
-    var currentTime by remember { mutableStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            currentTime = System.currentTimeMillis()
-        }
-    }
-
-    val isReceivingLogs = isMonitoring && (currentTime - lastLogTime < 10000)
 
     Scaffold(
         topBar = {
@@ -77,108 +66,12 @@ fun AppLogsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = CyberSurface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .background(
-                                            color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
-                                            shape = RoundedCornerShape(50)
-                                        )
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (isReceivingLogs) "تصل السجلات" else "لا تصل سجلات",
-                                    color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (isMonitoring) "المراقبة نشطة لهذا التطبيق" else "المراقبة متوقفة",
-                                color = CyberTextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Button(
-                            onClick = onToggleMonitoring,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isMonitoring) CyberError else CyberPrimary
-                            ),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = if (isMonitoring) "إيقاف" else "تشغيل",
-                                color = if (isMonitoring) CyberTextPrimary else CyberSurface,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedButton(
-                        onClick = onScanLast5Mins,
-                        // 308 (v1.0.8): no second scan while one is
-                        // running — the ViewModel ignores it too, but
-                        // the disabled button says so on screen.
-                        enabled = scanStatus !is ScanStatusTracker.ScanStatus.Scanning,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("فحص آخر 5 دقائق", color = CyberPrimary)
-                    }
-                    // 308 (v1.0.8): the scan's result, in words.
-                    // Before this the button had no reaction at all:
-                    // success, emptiness and failure looked identical.
-                    when (val status = scanStatus) {
-                        is ScanStatusTracker.ScanStatus.Scanning -> {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
-                                    color = CyberPrimary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "جارٍ فحص آخر 5 دقائق…",
-                                    color = CyberTextSecondary,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                        is ScanStatusTracker.ScanStatus.Finished -> {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = ScanStatusTracker.describe(status),
-                                color = CyberTextSecondary,
-                                fontSize = 13.sp
-                            )
-                        }
-                        is ScanStatusTracker.ScanStatus.Failed -> {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = ScanStatusTracker.describe(status),
-                                color = CyberError,
-                                fontSize = 13.sp
-                            )
-                        }
-                        else -> {}
-                    }
-                }
-            }
+            MonitoringStatusCard(
+                isMonitoring = isMonitoring,
+                onToggleMonitoring = onToggleMonitoring,
+                onScanLast5Mins = onScanLast5Mins,
+                scanStatus = scanStatus
+            )
 
             Text(
                 text = "سجل أعطال التطبيق (${appCrashes.size})",
@@ -243,6 +136,134 @@ fun AppLogsScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+// 343 (v1.0.9): the status card owns the liveness clock. The 1-second
+// timer used to live in AppLogsScreen itself, so every tick recomposed
+// the WHOLE screen — list, filter and all — forever. Now only this
+// card recomposes on a tick, and the tick is 2 s (the liveness window
+// is 10 s, so a 2 s tick still refreshes the dot promptly).
+@Composable
+private fun MonitoringStatusCard(
+    isMonitoring: Boolean,
+    onToggleMonitoring: () -> Unit,
+    onScanLast5Mins: () -> Unit,
+    scanStatus: ScanStatusTracker.ScanStatus
+) {
+    val lastLogTime by LogActivityTracker.lastLogTime.collectAsState()
+    var currentTime by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2000L)
+            currentTime = System.currentTimeMillis()
+        }
+    }
+
+    val isReceivingLogs = isMonitoring && (currentTime - lastLogTime < 10000)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CyberSurface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .background(
+                                    color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
+                                    shape = RoundedCornerShape(50)
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isReceivingLogs) "تصل السجلات" else "لا تصل سجلات",
+                            color = if (isReceivingLogs) CyberSuccess else CyberTextSecondary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isMonitoring) "المراقبة نشطة لهذا التطبيق" else "المراقبة متوقفة",
+                        color = CyberTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Button(
+                    onClick = onToggleMonitoring,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isMonitoring) CyberError else CyberPrimary
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (isMonitoring) "إيقاف" else "تشغيل",
+                        color = if (isMonitoring) CyberTextPrimary else CyberSurface,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onScanLast5Mins,
+                // 308 (v1.0.8): no second scan while one is
+                // running — the ViewModel ignores it too, but
+                // the disabled button says so on screen.
+                enabled = scanStatus !is ScanStatusTracker.ScanStatus.Scanning,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text("فحص آخر 5 دقائق", color = CyberPrimary)
+            }
+            // 308 (v1.0.8): the scan's result, in words.
+            // Before this the button had no reaction at all:
+            // success, emptiness and failure looked identical.
+            when (val status = scanStatus) {
+                is ScanStatusTracker.ScanStatus.Scanning -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = CyberPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "جارٍ فحص آخر 5 دقائق…",
+                            color = CyberTextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                is ScanStatusTracker.ScanStatus.Finished -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = ScanStatusTracker.describe(status),
+                        color = CyberTextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+                is ScanStatusTracker.ScanStatus.Failed -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = ScanStatusTracker.describe(status),
+                        color = CyberError,
+                        fontSize = 13.sp
+                    )
+                }
+                else -> {}
             }
         }
     }
