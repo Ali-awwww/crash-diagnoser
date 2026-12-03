@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.data.PreferencesManager
 import com.example.ui.theme.*
 
@@ -174,7 +175,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = "مشخّص الكراش (Crash Diagnoser)", color = CyberTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = "الإصدار 1.0.4 (v5)", color = CyberTextSecondary, fontSize = 13.sp)
+                Text(text = "الإصدار ${BuildConfig.VERSION_NAME} (v${BuildConfig.VERSION_CODE})", color = CyberTextSecondary, fontSize = 13.sp)
             }
         }
     }
