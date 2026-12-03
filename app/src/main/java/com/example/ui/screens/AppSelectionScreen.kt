@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -18,8 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.AppSelectionViewModel
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.UpdateChecker
@@ -36,36 +35,25 @@ data class AppInfoItem(
 fun AppSelectionScreen(
     updateInfo: UpdateChecker.UpdateInfo?,
     onDismissUpdate: () -> Unit,
-    onAppSelected: (String, String) -> Unit
+    onAppSelected: (String, String) -> Unit,
+    // 342 (v1.0.9): the list, the search query and the manual field
+    // live in this ViewModel — they survive a return to the tab and
+    // a configuration change, and the list loads once on IO, not on
+    // the main thread at every return (see AppSelectionViewModel).
+    viewModel: AppSelectionViewModel = viewModel()
 ) {
-    val context = LocalContext.current
-    var searchQuery by remember { mutableStateOf("") }
-    var manualPackage by remember { mutableStateOf("") }
-    var appsList by remember { mutableStateOf<List<AppInfoItem>>(emptyList()) }
-    // 306 (v1.0.8): ALL installed package names (system apps
-    // included) — the existence check must not reject a system
-    // package just because the displayed list hides system apps.
-    var allInstalledPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val searchQuery by viewModel.searchQuery.collectAsState()
+    val manualPackage by viewModel.manualPackage.collectAsState()
+    val appsList by viewModel.appsList.collectAsState()
+    val allInstalledPackages by viewModel.allInstalledPackages.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
     // 306 (v1.0.8): the validation error for the manual field, or
-    // null when the field is valid / untouched.
+    // null when the field is valid / untouched. Transient UI state —
+    // it belongs to the text just typed, so it stays local.
     var manualPackageError by remember { mutableStateOf<String?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
-        val pm = context.packageManager
-        val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        allInstalledPackages = installed.map { it.packageName }.toSet()
-        val list = installed
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-            .map { ai ->
-                AppInfoItem(
-                    appName = pm.getApplicationLabel(ai).toString(),
-                    packageName = ai.packageName,
-                    icon = try { pm.getApplicationIcon(ai) } catch (e: Exception) { null }
-                )
-            }.sortedBy { it.appName }
-        appsList = list
-        isLoading = false
+        viewModel.loadApps()
     }
 
     val query = searchQuery.trim()
@@ -107,7 +95,7 @@ fun AppSelectionScreen(
 
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = { searchQuery = it },
+            onValueChange = { viewModel.setSearchQuery(it) },
             placeholder = { Text("بحث عن تطبيق...") },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
@@ -129,7 +117,7 @@ fun AppSelectionScreen(
                 OutlinedTextField(
                     value = manualPackage,
                     onValueChange = {
-                        manualPackage = it
+                        viewModel.setManualPackage(it)
                         // The error belongs to the previous text; clear
                         // it as soon as the user edits, so a corrected
                         // value is not still shown as wrong.
@@ -187,7 +175,7 @@ fun AppSelectionScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    manualPackage = suggestion
+                                    viewModel.setManualPackage(suggestion)
                                     manualPackageError = null
                                 }
                                 .padding(vertical = 4.dp)
