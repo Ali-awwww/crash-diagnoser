@@ -15,9 +15,14 @@ import org.junit.Test
  */
 class CrashDedupTest {
 
+    // 339 (v1.0.9): the window is 24 hours now, not 5 minutes —
+    // the signature key (not the window) is what stops different
+    // crashes of the same type from merging, so the long window is
+    // safe. The 303 case still holds: a re-scan 2 minutes later is
+    // far inside the window.
     @Test
-    fun `window is five minutes`() {
-        assertEquals(5 * 60 * 1000L, CrashDedup.RECENT_WINDOW_MS)
+    fun `window is twenty-four hours`() {
+        assertEquals(24 * 60 * 60 * 1000L, CrashDedup.RECENT_WINDOW_MS)
     }
 
     @Test
@@ -26,6 +31,9 @@ class CrashDedupTest {
         // Same crash re-read by a re-scan 2 minutes later: the old
         // 10-second window missed it and inserted a duplicate row.
         assertTrue(CrashDedup.isRepeat(now - 2 * 60 * 1000L, now))
+        // The same crash an hour later still merges (339) instead
+        // of opening a new row as the 5-minute window did.
+        assertTrue(CrashDedup.isRepeat(now - 60 * 60 * 1000L, now))
         // Just inside the boundary still counts.
         assertTrue(CrashDedup.isRepeat(now - CrashDedup.RECENT_WINDOW_MS, now))
     }
@@ -34,7 +42,23 @@ class CrashDedupTest {
     fun `crash outside the window is not a repeat`() {
         val now = 1_000_000L
         assertFalse(CrashDedup.isRepeat(now - CrashDedup.RECENT_WINDOW_MS - 1, now))
-        assertFalse(CrashDedup.isRepeat(now - 6 * 60 * 1000L, now))
+        assertFalse(CrashDedup.isRepeat(now - 25 * 60 * 60 * 1000L, now))
+    }
+
+    // ---- v1.0.9: 338 — the repeat keeps the longer rawLog ----
+
+    @Test
+    fun `keepRawLog keeps the longer log`() {
+        assertEquals("longer log here", CrashDedup.keepRawLog("short", "longer log here"))
+        assertEquals("longer log here", CrashDedup.keepRawLog("longer log here", "short"))
+    }
+
+    @Test
+    fun `keepRawLog keeps the first on a tie`() {
+        // A tie means the same crash re-read identically — the
+        // original evidence stays.
+        assertEquals("same length 1", CrashDedup.keepRawLog("same length 1", "same length 2"))
+        assertEquals("", CrashDedup.keepRawLog("", ""))
     }
 
     @Test
