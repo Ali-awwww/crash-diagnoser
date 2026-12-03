@@ -118,15 +118,19 @@ object UpdateChecker {
 
             val cleanRemoteVersion = remoteTag.removePrefix("v").removePrefix("V")
 
-            // A malformed tag must never read as "up to date": after the
-            // prefix is stripped the remainder has to be a plain dotted
-            // numeric version (e.g. "1.0.7"). Anything else — "v" alone,
-            // a double prefix ("vv1.0.7"), a leading space, a "-beta"
-            // suffix — is a broken check, not an up-to-date app, so it
-            // maps to Failed. isNewerVersion itself is untouched: it
-            // still coerces non-numeric segments to 0, but the network
-            // path can no longer reach it with such input.
-            if (!cleanRemoteVersion.matches(Regex("""^\d+(\.\d+)*$"""))) {
+            // B4 (v1.0.7): a segment must also fit in an Int. The shape
+            // guard alone let a segment >= 2^31 through — toIntOrNull()
+            // then returned null and isNewerVersion coerced it to 0, so
+            // a tag like "v2147483648" wrongly read as UpToDate. Showcase
+            // tags are vX.Y.Z with small numbers, so anything bigger is
+            // malformed input and fails safe (Failed), never silently
+            // UpToDate. The check is by value, not by length: a plain
+            // {1,9} length cap would wrongly reject the boundary
+            // 2147483647 (Int.MAX_VALUE, 10 digits), which must still
+            // pass and compare correctly.
+            if (!cleanRemoteVersion.matches(Regex("""^\d+(\.\d+)*$"""))
+                || cleanRemoteVersion.split(".").any { it.toIntOrNull() == null }
+            ) {
                 return UpdateCheckResult.Failed
             }
 
@@ -149,8 +153,15 @@ object UpdateChecker {
 
     internal fun isNewerVersion(current: String, remote: String): Boolean {
         try {
-            val currParts = current.split(".").map { it.toIntOrNull() ?: 0 }
-            val remoteParts = remote.split(".").map { it.toIntOrNull() ?: 0 }
+            // B4 (v1.0.7): compare with Long, not Int — a segment >= 2^31
+            // used to coerce to 0 via toIntOrNull() ?: 0 and read as
+            // older. The parse guard still rejects such tags as Failed,
+            // but the comparison itself must never silently shrink a
+            // too-large segment to 0 either. (Beyond Long the guard is
+            // the only protection: toLongOrNull() also returns null
+            // there, and the parse path never lets such a tag through.)
+            val currParts = current.split(".").map { it.toLongOrNull() ?: 0L }
+            val remoteParts = remote.split(".").map { it.toLongOrNull() ?: 0L }
             val maxLength = maxOf(currParts.size, remoteParts.size)
             for (i in 0 until maxLength) {
                 val c = currParts.getOrElse(i) { 0 }
