@@ -535,4 +535,231 @@ class LogcatParserTest {
         val diagnosis = DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal)
         assertEquals(22, diagnosis.key)
     }
+
+    // ---- v1.0.9: 330 — openers match the parsed tag, not the text ----
+
+    @Test
+    fun `fatal opener from a foreign tag mentioning AndroidRuntime does not open a block`() {
+        val parser = LogcatParser()
+        // Old code matched the substring anywhere in the line, so a
+        // foreign app's message mentioning AndroidRuntime opened a
+        // block; the parsed tag (SomeApp) must not.
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E SomeApp: AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E SomeApp: Process: com.example.app, PID: 5678"))
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `has-died from a foreign tag mentioning ActivityManager does not fire`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 I SomeApp: ActivityManager said Process com.example.app (pid 5678) has died: fore TOP"))
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `anr from a foreign tag mentioning ActivityManager does not open a block`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E SomeApp: ActivityManager: ANR in com.example.app"))
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.9: 331 — a native block ends at a foreign line ----
+
+    private fun nativeTrigger(): String =
+        "12-03 10:00:00.000  1234  1234 F DEBUG: *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***"
+
+    private fun fatalSignalLine(): String =
+        "12-03 10:00:00.500  1234  1234 F libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 1234 (main), pid 1234 (com.example.app)"
+
+    @Test
+    fun `fatal line inside a native block flushes it first and is diagnosed`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine(nativeTrigger()))
+        assertNull(parser.feedLine(fatalSignalLine()))
+        // A FATAL block starting inside the native block: before
+        // v1.0.9 this line was swallowed into rawLog and the fatal
+        // crash was never diagnosed.
+        val native = parser.feedLine("12-03 10:00:01.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main")
+        assertNotNull(native)
+        assertEquals("NATIVE", native!!.signal)
+        assertEquals("com.example.app", native.packageName)
+        assertTrue(!native.rawLog.contains("FATAL EXCEPTION"))
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        val fatal = parser.feedLine("")
+        assertNotNull(fatal)
+        assertEquals("FATAL_EXC", fatal!!.signal)
+        assertEquals("java.lang.RuntimeException", fatal.exceptionType)
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `anr line inside a native block flushes it first`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine(nativeTrigger()))
+        assertNull(parser.feedLine(fatalSignalLine()))
+        val native = parser.feedLine(anrLine("com.example.app"))
+        assertNotNull(native)
+        assertEquals("NATIVE", native!!.signal)
+        val anr = parser.feedLine(
+            reasonLine("Input dispatching timed out (com.example.app/com.example.app.MainActivity)")
+        )
+        assertNotNull(anr)
+        assertEquals("ANR", anr!!.signal)
+        assertTrue(anr.exceptionMessage.contains("Input dispatching timed out"))
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `foreign line ends a native block without being swallowed`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine(nativeTrigger()))
+        assertNull(parser.feedLine(fatalSignalLine()))
+        val native = parser.feedLine("12-03 10:00:02.000  1234  1234 I ActivityManager: Start proc com.other.app")
+        assertNotNull(native)
+        assertEquals("NATIVE", native!!.signal)
+        assertEquals("com.example.app", native.packageName)
+        assertTrue(!native.rawLog.contains("Start proc"))
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `has-died line inside a native block flushes it and the death follows in order`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine(nativeTrigger()))
+        assertNull(parser.feedLine(fatalSignalLine()))
+        val native = parser.feedLine(
+            "12-03 10:00:02.000  1234  1234 I ActivityManager: Process com.example.app (pid 5678) has died: fore TOP"
+        )
+        assertNotNull(native)
+        assertEquals("NATIVE", native!!.signal)
+        val died = parser.feedLine("12-03 10:00:03.000  1234  1234 I ActivityManager: Start proc com.other.app")
+        assertNotNull(died)
+        assertEquals("HAS_DIED", died!!.signal)
+        assertEquals("com.example.app", died.packageName)
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.9: 332 — a bare exception type is accepted ----
+
+    @Test
+    fun `bare exception type without colon is accepted`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.NullPointerException"))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("FATAL_EXC", crash!!.signal)
+        assertEquals("java.lang.NullPointerException", crash.exceptionType)
+        // End-to-end: the bare type diagnoses key 1, not the
+        // RuntimeException fallback (key 13) it used to fall to.
+        assertEquals(1, DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal).key)
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `bare caused-by type wins as the deepest cause`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: Unable to start activity"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Caused by: java.lang.IllegalStateException"))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("java.lang.IllegalStateException", crash!!.exceptionType)
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `prose mentioning an exception word is not captured as the type`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        // No colon, and the word is mid-line prose, not a bare type
+        // at end of line — the end anchor must reject it.
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: SomethingException happened during startup"))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("RuntimeException", crash!!.exceptionType)
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.9: 349 — Reason riding on the ANR line itself ----
+
+    @Test
+    fun `anr line carrying reason in the same line flushes at once`() {
+        val parser = LogcatParser()
+        val crash = parser.feedLine(
+            "12-03 10:00:00.000  1234  1234 E ActivityManager: ANR in com.example.app Reason: Input dispatching timed out (com.example.app/com.example.app.MainActivity)"
+        )
+        assertNotNull(crash)
+        assertEquals("ANR", crash!!.signal)
+        assertEquals("com.example.app", crash.packageName)
+        assertTrue(crash.exceptionMessage.contains("Input dispatching timed out"))
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `anr line with reason while another anr block is open returns the old one first`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine(anrLine("com.example.app")))
+        val old = parser.feedLine(
+            "12-03 10:00:01.000  1234  1234 E ActivityManager: ANR in com.other.app Reason: Broadcast of Intent"
+        )
+        assertNotNull(old)
+        assertEquals("ANR", old!!.signal)
+        assertEquals("com.example.app", old.packageName)
+        assertEquals("Application not responding", old.exceptionMessage)
+        val fresh = parser.feedLine("12-03 10:00:02.000  1234  1234 I ActivityManager: Start proc com.x.app")
+        assertNotNull(fresh)
+        assertEquals("ANR", fresh!!.signal)
+        assertEquals("com.other.app", fresh.packageName)
+        assertTrue(fresh.exceptionMessage.contains("Broadcast of Intent"))
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.9: 336 — reset() drops all parser state ----
+
+    @Test
+    fun `reset drops an open block and queued crashes`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.aaa.app, PID: 1111"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        parser.reset()
+        // The half-open block for A is gone — no flush, no stale
+        // package, and B's lines open a clean block of their own.
+        assertNull(parser.flush())
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 E AndroidRuntime: Process: com.bbb.app, PID: 2222"))
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 E AndroidRuntime: java.lang.IllegalStateException: second"))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("com.bbb.app", crash!!.packageName)
+        assertEquals("java.lang.IllegalStateException", crash.exceptionType)
+        assertTrue(!crash.rawLog.contains("com.aaa.app"))
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.9: 352 — checkTimeout() is the periodic sweep's tool ----
+
+    @Test
+    fun `checkTimeout flushes an open block after two seconds of silence`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        // Inside the window nothing is flushed — the block may still
+        // be receiving lines.
+        assertNull(parser.checkTimeout())
+        Thread.sleep(2100)
+        val crash = parser.checkTimeout()
+        assertNotNull(crash)
+        assertEquals("FATAL_EXC", crash!!.signal)
+        assertEquals("java.lang.RuntimeException", crash.exceptionType)
+        assertNull(parser.checkTimeout())
+        assertNull(parser.flush())
+    }
+
 }
