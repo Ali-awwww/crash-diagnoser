@@ -19,20 +19,41 @@ import com.example.ui.theme.*
 @Composable
 fun CrashesScreen(
     crashes: List<CrashEntity>,
-    onCrashClick: (Long) -> Unit
+    onCrashClick: (Long) -> Unit,
+    // P4 (v1.0.8): export the whole log as a ZIP with device info.
+    // Defaults to a no-op so existing callers/tests keep compiling.
+    onExportZip: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        Text(
-            text = "سجل الكراشات",
-            color = CyberTextPrimary,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 16.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "سجل الكراشات",
+                color = CyberTextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            // P4 (v1.0.8): one tap exports every recorded crash plus
+            // device info as a ZIP for the share sheet. Shown only
+            // when there is something to export.
+            if (crashes.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = onExportZip,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("تصدير ZIP", color = CyberPrimary)
+                }
+            }
+        }
 
         if (crashes.isEmpty()) {
             Box(
