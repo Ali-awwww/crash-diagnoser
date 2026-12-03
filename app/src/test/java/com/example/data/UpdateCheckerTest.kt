@@ -52,4 +52,28 @@ class UpdateCheckerTest {
     fun `newer major version is newer`() {
         assertTrue(UpdateChecker.isNewerVersion("2.0.0", "10.0.0"))
     }
+
+    @Test
+    fun `segment at Int MAX_VALUE compares correctly`() {
+        // B4 (v1.0.7): 2147483647 fits in an Int and must compare as
+        // the huge number it is, not coerce to 0.
+        assertTrue(UpdateChecker.isNewerVersion("1.0.6", "1.0.2147483647"))
+        assertFalse(UpdateChecker.isNewerVersion("1.0.2147483647", "1.0.6"))
+    }
+
+    @Test
+    fun `segment above Int MAX_VALUE does not coerce to zero`() {
+        // B4 (v1.0.7): with Int comparison "1.0.2147483648" coerced to
+        // 0 and read as older; with Long it compares correctly.
+        assertTrue(UpdateChecker.isNewerVersion("1.0.6", "1.0.2147483648"))
+    }
+
+    @Test
+    fun `segment beyond Long still coerces to zero`() {
+        // Documented limit, not a bug fix: a 20-digit segment fits
+        // neither Int nor Long, so it still reads as 0 here. The
+        // network path can never reach this — parseUpdateResult
+        // rejects any segment that does not fit in an Int as Failed.
+        assertFalse(UpdateChecker.isNewerVersion("1.0.6", "1.0.99999999999999999999"))
+    }
 }
