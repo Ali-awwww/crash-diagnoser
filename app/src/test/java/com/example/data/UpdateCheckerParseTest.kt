@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class UpdateCheckerParseTest {
 
-    private val current = "1.0.7"
+    private val current = "1.0.8"
 
     private fun body(vararg apps: String): String =
         """{"apps":[${apps.joinToString(",")}]}"""
@@ -38,34 +38,34 @@ class UpdateCheckerParseTest {
     @Test
     fun `newer tag is UpdateAvailable with clean version`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "v1.0.8")), current
+            body(app("crash-diagnoser", "v1.0.9")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.8", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.9", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
     fun `tag without v prefix is accepted`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "1.0.8")), current
+            body(app("crash-diagnoser", "1.0.9")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.8", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.9", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
     fun `uppercase V prefix is accepted`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "V1.0.8")), current
+            body(app("crash-diagnoser", "V1.0.9")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.8", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.9", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
     fun `repo match is case-insensitive`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("Crash-Diagnoser", "v1.0.8")), current
+            body(app("Crash-Diagnoser", "v1.0.9")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
     }
@@ -74,7 +74,7 @@ class UpdateCheckerParseTest {
     fun `same version is UpToDate`() {
         assertEquals(
             UpdateCheckResult.UpToDate,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.7")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.8")), current)
         )
     }
 
@@ -89,11 +89,11 @@ class UpdateCheckerParseTest {
     @Test
     fun `other apps in the array are skipped`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("phone-agent", "v9.9.9"), app("crash-diagnoser", "v1.0.8")),
+            body(app("phone-agent", "v9.9.9"), app("crash-diagnoser", "v1.0.9")),
             current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.8", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.9", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
@@ -140,11 +140,11 @@ class UpdateCheckerParseTest {
 
     @Test
     fun `double v prefix tag is Failed`() {
-        // "vv1.0.8" strips one prefix only, leaving "v1.0.8", whose
+        // "vv1.0.9" strips one prefix only, leaving "v1.0.9", whose
         // first segment coerces to 0 — wrongly UpToDate before the guard.
         assertEquals(
             UpdateCheckResult.Failed,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "vv1.0.8")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "vv1.0.9")), current)
         )
     }
 
@@ -152,7 +152,7 @@ class UpdateCheckerParseTest {
     fun `mixed-case double prefix tag is Failed`() {
         assertEquals(
             UpdateCheckResult.Failed,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "Vv1.0.8")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "Vv1.0.9")), current)
         )
     }
 
@@ -160,17 +160,17 @@ class UpdateCheckerParseTest {
     fun `tag with leading space is Failed`() {
         assertEquals(
             UpdateCheckResult.Failed,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", " v1.0.8")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", " v1.0.9")), current)
         )
     }
 
     @Test
     fun `prerelease suffix tag is Failed`() {
-        // "v1.0.8-beta" strips to "1.0.8-beta", whose last segment
+        // "v1.0.9-beta" strips to "1.0.9-beta", whose last segment
         // coerces to 0 — wrongly UpToDate before the guard.
         assertEquals(
             UpdateCheckResult.Failed,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.8-beta")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.9-beta")), current)
         )
     }
 
@@ -222,7 +222,7 @@ class UpdateCheckerParseTest {
     fun `segment at Int MAX_VALUE is UpdateAvailable`() {
         // Boundary: 2147483647 fits in an Int, so the guard must let it
         // through and the comparison must read it as newer (it is a
-        // single-segment version far above 1.0.7).
+        // single-segment version far above 1.0.8).
         val result = UpdateChecker.parseUpdateResult(
             body(app("crash-diagnoser", "v2147483647")), current
         )
@@ -244,7 +244,7 @@ class UpdateCheckerParseTest {
     fun `tag with trailing space is Failed`() {
         assertEquals(
             UpdateCheckResult.Failed,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.7 ")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.8 ")), current)
         )
     }
 
