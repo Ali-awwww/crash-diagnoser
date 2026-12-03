@@ -5,10 +5,14 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <!-- 346 (v1.0.9): the crash database is NOT cloud-backed-up
+             — same reason as backup_rules.xml: crash records are
+             device-local evidence, and restoring another device's
+             log would pollute this phone's log. With no <include>
+             here, everything else keeps the default (backed up). -->
+        <exclude domain="database" path="crash-diagnoser-db" />
+        <exclude domain="database" path="crash-diagnoser-db-wal" />
+        <exclude domain="database" path="crash-diagnoser-db-shm" />
     </cloud-backup>
     <!--
     <device-transfer>
