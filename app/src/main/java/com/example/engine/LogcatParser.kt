@@ -42,13 +42,25 @@ class LogcatParser {
     fun feedLine(line: String): ParsedCrash? {
         val now = System.currentTimeMillis()
 
-        // Check 2-second timeout on open blocks
+        // Check 2-second timeout on open blocks.
+        // D5 (v1.0.8): the old branch DISCARDED feedLineInternal's
+        // return value — a "has died" line arriving as the first line
+        // after a >2s gap while a block was open was dropped outright
+        // (the flushed block was returned and the death never seen
+        // again). The re-fed line's result is now delivered, not
+        // dropped: it is stashed behind anything the flush left queued
+        // (arrival order — the flushed block is older than the fresh
+        // line, and anything still queued is older than the fresh line
+        // too), and the flushed block is returned first. If the flush
+        // somehow returns null, the oldest queued result is returned
+        // instead, so a death the re-fed line itself queued (the
+        // "has died" branch queues block+death and returns null) is
+        // still delivered on this call.
         if ((inFatalBlock || inNativeBlock || inAnrBlock) && now - lastLineTime > 2000) {
             val flushed = flush()
-            if (flushed != null) {
-                feedLineInternal(line, now)
-                return flushed
-            }
+            val fresh = feedLineInternal(line, now)
+            if (fresh != null) pendingCrashes.addLast(fresh)
+            return flushed ?: pendingCrashes.removeFirstOrNull()
         }
 
         val result = feedLineInternal(line, now)
@@ -92,6 +104,13 @@ class LogcatParser {
                     currentPkg = match.groupValues[1]
                 }
             }
+            // 305 (v1.0.8): fallback attribution — the "Fatal signal"
+            // line itself may carry the package (see
+            // extractNativeProcessName). Only used when the tombstone
+            // header has not supplied a package yet.
+            if (currentPkg.isEmpty()) {
+                extractNativeProcessName(line)?.let { currentPkg = it }
+            }
             return null
         }
 
@@ -103,6 +122,11 @@ class LogcatParser {
                 if (match != null) {
                     currentPkg = match.groupValues[1]
                 }
+            }
+            // 305 (v1.0.8): same fallback inside the block — a "Fatal
+            // signal" line arriving after the "*** *** ***" trigger.
+            if (currentPkg.isEmpty()) {
+                extractNativeProcessName(line)?.let { currentPkg = it }
             }
             if (line.isBlank() || currentBlockLines.size >= 200) {
                 return flushNative()
@@ -246,7 +270,10 @@ class LogcatParser {
             }
 
             if (line.contains("Caused by:") || line.contains("Exception") || line.contains("Error")) {
-                val excMatch = Regex("([a-zA-Z0-9_.]+(?:Exception|Error)):\\s*(.*)").find(line)
+                // F-B1 fix round: '$' in the class, so nested class
+                // names (android.content.res.Resources$NotFoundException)
+                // survive intact instead of truncating at the '$'.
+                val excMatch = Regex("([a-zA-Z0-9_.$]+(?:Exception|Error)):\\s*(.*)").find(line)
                 if (excMatch != null) {
                     val type = excMatch.groupValues[1]
                     val msg = excMatch.groupValues[2]
@@ -275,6 +302,52 @@ class LogcatParser {
             return flush()
         }
         return null
+    }
+
+    // F1 (v1.0.8): drain ONLY the queued crashes, without flushing an
+    // open block. feedLine() returns at most one crash per call, so
+    // after a batch the queue can still hold a crash that arrived
+    // behind a fresh result (e.g. a death stashed behind a FATAL
+    // block's return); the live-stream caller drains it at the end
+    // of the batch instead of waiting for the next batch — on a quiet
+    // stream the next batch might never come, so without this the
+    // death would sit queued indefinitely. drainQueued() never
+    // flushes an open block, so a trace still arriving is not split.
+    // Note (traced, v1.0.8): at feedLine call boundaries the queue
+    // holds at most ONE crash and a block open implies an empty
+    // queue — each call returns exactly one item, and the only branch
+    // that enqueues two (has-died with a block open) closes the block
+    // first. Transiently INSIDE one feedLineInternal call the queue
+    // can hold two (block + death) before feedLine drains the oldest
+    // on return. So in practice this returns at most one item today;
+    // it exists so the batch end no longer depends on that.
+    fun drainQueued(): List<ParsedCrash> {
+        val out = mutableListOf<ParsedCrash>()
+        while (true) {
+            out.add(pendingCrashes.removeFirstOrNull() ?: break)
+        }
+        return out
+    }
+
+    // F1 (v1.0.8): flush everything — the open block (if any) plus
+    // every queued crash, oldest first. For shutdown / scan flushes,
+    // where no more lines will ever arrive. Note (traced, v1.0.8):
+    // through the current feedLine paths the parser holds at most one
+    // pending crash (an open block xor one queued death — see the
+    // drainQueued note), so in practice this returns at most one item
+    // today; it exists so the destroy/scan paths no longer depend on
+    // the single-item assumption — whatever the parser holds is
+    // drained, in order, instead of exactly one flush() call. flush()
+    // itself is unchanged — its one-crash contract is relied on by
+    // feedLine()/checkTimeout() — this loops it until it returns
+    // null. Terminates: each flush() either returns null or removes
+    // one queued crash / flushes the single open block.
+    fun flushAll(): List<ParsedCrash> {
+        val out = mutableListOf<ParsedCrash>()
+        while (true) {
+            out.add(flush() ?: break)
+        }
+        return out
     }
 
     fun flush(): ParsedCrash? {
@@ -325,6 +398,26 @@ class LogcatParser {
             exceptionMessage = "Native crash detected",
             rawLog = raw.take(32768)
         )
+    }
+
+    // 305 (v1.0.8): fallback attribution for a native crash whose
+    // tombstone header (">>> pkg <<<") never arrived. The libc line
+    // itself carries the process name in the pid parentheses:
+    //   "Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr
+    //    0x0 in tid 1234 (main), pid 1234 (com.example.app)"
+    // For an app process that name IS the package. Only a dotted,
+    // package-shaped name is accepted (PackageNames.isPackageLike):
+    // a bare process name ("surfaceflinger", "main", a thread name)
+    // is not a package, and attributing the crash to it would be a
+    // silent misattribution — in that case the crash stays
+    // "unknown.native.app" (flushNative), which says so openly.
+    // Rejected alternative: remembering the last ">>> pkg <<<" seen
+    // in an EARLIER block — that header belongs to another crash and
+    // would misattribute this one.
+    private fun extractNativeProcessName(line: String): String? {
+        val match = Regex("""pid\s+\d+\s*\(([a-zA-Z0-9_.]+)\)""").find(line) ?: return null
+        val name = match.groupValues[1]
+        return if (PackageNames.isPackageLike(name)) name else null
     }
 
     // D1 fix (v1.0.7 fix round): parse the TAG field out of a
