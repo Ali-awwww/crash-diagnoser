@@ -34,7 +34,6 @@
     <string name="check_for_updates">فحص يدوي للتحديثات</string>
     <string name="our_apps">تطبيقاتنا</string>
     <string name="about_app">حول التطبيق</string>
-    <string name="version_label">الإصدار 1.0 (v1)</string>
     <string name="shizuku_setup_title">إعداد Shizuku</string>
     <string name="shizuku_step_1">1. ثبّت تطبيق Shizuku على هاتفك.</string>
     <string name="shizuku_step_2">2. شغّله عبر التصحيح اللاسلكي (Wireless Debugging) أو ADB.</string>
