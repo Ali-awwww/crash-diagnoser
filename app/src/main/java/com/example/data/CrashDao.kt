@@ -11,9 +11,6 @@ interface CrashDao {
     @Query("SELECT * FROM crashes ORDER BY detectedAt DESC")
     fun getAllCrashes(): Flow<List<CrashEntity>>
 
-    @Query("SELECT * FROM crashes ORDER BY detectedAt DESC LIMIT 1")
-    fun getLatestCrash(): Flow<CrashEntity?>
-
     @Query("SELECT * FROM crashes WHERE id = :id")
     suspend fun getCrashById(id: Long): CrashEntity?
 
@@ -23,8 +20,14 @@ interface CrashDao {
     @Query("UPDATE crashes SET repeatCount = repeatCount + 1, detectedAt = :timestamp, rawLog = :rawLog WHERE id = :id")
     suspend fun incrementRepeat(id: Long, timestamp: Long, rawLog: String)
 
-    @Query("SELECT * FROM crashes WHERE packageName = :pkg AND exceptionType = :excType AND detectedAt >= :sinceTime LIMIT 1")
-    suspend fun findRecentSimilar(pkg: String, excType: String, sinceTime: Long): CrashEntity?
+    // 339 (v1.0.9): every recent row of the same package + type,
+    // newest first — the service matches on the full signature
+    // (package + type + first two `at ` frames), so it must see all
+    // candidates, not just the first: the newest same-type row may
+    // be a DIFFERENT crash while an older row is the same one
+    // repeating. Replaces findRecentSimilar (v1.0.8, LIMIT 1).
+    @Query("SELECT * FROM crashes WHERE packageName = :pkg AND exceptionType = :excType AND detectedAt >= :sinceTime ORDER BY detectedAt DESC")
+    suspend fun findRecentByPackageAndType(pkg: String, excType: String, sinceTime: Long): List<CrashEntity>
 
     @Query("DELETE FROM crashes WHERE id = :id")
     suspend fun deleteById(id: Long)
