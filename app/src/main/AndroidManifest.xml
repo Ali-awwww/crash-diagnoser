@@ -6,7 +6,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 346 (v1.0.9): REQUEST_IGNORE_BATTERY_OPTIMIZATIONS was
+         declared but never used anywhere in the code (no request,
+         no settings intent) — removed. The foreground service keeps
+         running under its own FOREGROUND_SERVICE declaration. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
