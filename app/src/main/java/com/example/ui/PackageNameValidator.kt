@@ -22,8 +22,21 @@ import com.example.engine.PackageNames
  * names, never the typed case.
  */
 object PackageNameValidator {
-    fun isValidFormat(packageName: String): Boolean =
-        PackageNames.isPackageLike(packageName)
+    /** Longest package name accepted (353, v1.0.9): real package
+     * names are far shorter — a 300-character "name" passes the
+     * shape rule but is not a real package, so it is refused as
+     * malformed instead of being silently accepted and then never
+     * matching an installed app. 255 is the conventional cap: a
+     * dotted name longer than that cannot be a real Android
+     * package. Measured on the trimmed name, so surrounding spaces
+     * (trimmed by the screen) do not count against the user. */
+    const val MAX_PACKAGE_NAME_LENGTH = 255
+
+    fun isValidFormat(packageName: String): Boolean {
+        val trimmed = packageName.trim()
+        return trimmed.length <= MAX_PACKAGE_NAME_LENGTH &&
+            PackageNames.isPackageLike(packageName)
+    }
 
     fun suggestions(input: String, installed: List<String>, max: Int = 5): List<String> {
         val query = input.trim()
