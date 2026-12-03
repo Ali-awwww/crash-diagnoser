@@ -10,4 +10,14 @@
    <include domain="sharedpref" path="."/>
    <exclude domain="sharedpref" path="device.xml"/>
 -->
+    <!-- 346 (v1.0.9): the crash database is NOT backed up. Crash
+         records are device-local evidence tied to this phone's apps;
+         restoring another device's crash log (its package names and
+         raw traces) into this phone would pollute the log, and the
+         DB can grow large. Settings (SharedPreferences) keep the
+         default backup behaviour. The -wal/-shm files go with the
+         database itself. -->
+    <exclude domain="database" path="crash-diagnoser-db" />
+    <exclude domain="database" path="crash-diagnoser-db-wal" />
+    <exclude domain="database" path="crash-diagnoser-db-shm" />
 </full-backup-content>
