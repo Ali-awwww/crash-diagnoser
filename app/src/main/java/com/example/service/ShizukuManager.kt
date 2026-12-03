@@ -12,6 +12,11 @@ import rikka.shizuku.Shizuku.UserServiceArgs
 object ShizukuManager {
     private const val TAG = "ShizukuManager"
 
+    // 309 (v1.0.8): the permission request code, named once instead
+    // of a bare 1001 at the call site — MainActivity's result
+    // listener matches on this same constant.
+    const val PERMISSION_REQUEST_CODE = 1001
+
     fun isShizukuReady(): Boolean {
         return try {
             if (!Shizuku.pingBinder()) return false
