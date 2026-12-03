@@ -10,16 +10,24 @@ package com.example.data
  * 303 — the old 10-second window was shorter than the 5-minute scan
  * itself: re-scanning the last 5 minutes re-inserted every crash in
  * the window as a brand-new row (same package + type, detected 2
- * minutes ago, outside the 10 s window). The window is now 5 minutes
- * — exactly the scan window — so a crash re-read by a scan is
- * recognised as the same crash and increments `repeatCount` instead
- * of duplicating the row. A genuinely new crash of the same type
- * more than 5 minutes after the previous one still opens a new row;
- * two different exception types never merge (the DAO matches
- * package + type). Trade-off, stated openly: two independent crashes
- * of the same type within 5 minutes are now one row with
- * repeatCount 2 — that is what `repeatCount` is for, and the latest
- * rawLog replaces the old one, so the newest evidence is kept.
+ * minutes ago, outside the 10 s window). The window was 5 minutes in
+ * v1.0.8 — exactly the scan window — so a crash re-read by a scan
+ * was recognised as the same crash and incremented `repeatCount`
+ * instead of duplicating the row.
+ *
+ * 339 (v1.0.9) REFINES 303, it does not break it: the merge key is
+ * now package + type + the first two `at ` frames of the trace
+ * ([CrashSignature]) instead of package + type alone, and the window
+ * is 24 hours instead of 5 minutes. What 303 fixed stays fixed — a
+ * crash re-read by a scan has the identical signature, so it still
+ * merges instead of duplicating. What 339 fixes on top of it: two
+ * DIFFERENT crashes of the same type (different stack frames) no
+ * longer merge into one row, and the SAME crash an hour later no
+ * longer opens a new row. Trade-off, stated openly: two genuinely
+ * independent crashes with the identical signature within 24 hours
+ * are one row with repeatCount 2 — that is what `repeatCount` is
+ * for, and the kept rawLog is the longer of the two (item 338), so
+ * the fuller evidence is kept.
  *
  * 304 — DECISION (recorded here and in BUILD-1.0.8.md): the setting
  * promises "notify on every crash", so a repeat IS notified — with
@@ -31,12 +39,16 @@ package com.example.data
  * user asked for the promise to be kept, not the wording changed.
  */
 object CrashDedup {
-    /** A crash of the same package + type within this window of the
-     * previous one counts as a repeat of the same row. */
-    const val RECENT_WINDOW_MS = 5 * 60 * 1000L
+    /** A crash with the same signature (package + type + first two
+     * `at ` frames, see [CrashSignature]) within this window of the
+     * previous one counts as a repeat of the same row. 24 hours
+     * (339, v1.0.9): the v1.0.8 window was 5 minutes, which merged
+     * same-type crashes too eagerly and split the same crash after
+     * an hour; the signature key makes the long window safe. */
+    const val RECENT_WINDOW_MS = 24 * 60 * 60 * 1000L
 
-    /** The `sinceTime` passed to `findRecentSimilar`: rows detected
-     * at or after this instant are repeats. */
+    /** The `sinceTime` passed to `findRecentByPackageAndType`:
+     * rows detected at or after this instant are repeat candidates. */
     fun windowStart(now: Long): Long = now - RECENT_WINDOW_MS
 
     fun isRepeat(existingDetectedAt: Long, now: Long): Boolean =
@@ -45,6 +57,15 @@ object CrashDedup {
     /** The repeat count after one more occurrence of a row that
      * already repeated [existingRepeatCount] times. */
     fun newRepeatCount(existingRepeatCount: Int): Int = existingRepeatCount + 1
+
+    /** 338 (v1.0.9): which rawLog a repeat keeps — the LONGER of
+     * the two. The first log is the original evidence; a repeat's
+     * log is the same crash re-read, usually identical, sometimes
+     * longer (a fuller trace). Keeping the longer one keeps the
+     * fuller evidence without ever discarding the original for a
+     * shorter re-read. A tie keeps the first (the original). */
+    fun keepRawLog(firstRawLog: String, latestRawLog: String): String =
+        if (latestRawLog.length > firstRawLog.length) latestRawLog else firstRawLog
 
     fun repeatTitle(appLabel: String): String = "تعطّل $appLabel مجدداً"
 
