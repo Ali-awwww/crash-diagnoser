@@ -18,6 +18,7 @@ import com.example.data.PreferencesManager
 import com.example.data.UpdateChecker
 import com.example.engine.DiagnosisEngine
 import com.example.service.MonitorService
+import com.example.service.MonitorStoppedTracker
 import com.example.service.ScanStatusTracker
 import com.example.service.ShizukuManager
 import kotlinx.coroutines.Dispatchers
@@ -29,21 +30,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = CrashDatabase.getDatabase(application).crashDao()
 
     val allCrashes = dao.getAllCrashes()
-    val latestCrash = dao.getLatestCrash()
 
     private val _isMonitoring = MutableStateFlow(false)
     val isMonitoring: StateFlow<Boolean> = _isMonitoring.asStateFlow()
 
     private val _shizukuReady = MutableStateFlow(false)
     val shizukuReady: StateFlow<Boolean> = _shizukuReady.asStateFlow()
-
-    private val _shizukuUid = MutableStateFlow(-1)
-    val shizukuUid: StateFlow<Int> = _shizukuUid.asStateFlow()
 
     private val _updateInfo = MutableStateFlow<UpdateChecker.UpdateInfo?>(null)
     val updateInfo: StateFlow<UpdateChecker.UpdateInfo?> = _updateInfo.asStateFlow()
@@ -67,6 +65,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isCheckingUpdate = MutableStateFlow(false)
     val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
 
+    // 355 (v1.0.9): the atomic guard for the manual check — see
+    // ManualCheckGuard. The StateFlow above still drives the UI;
+    // this decides, synchronously on the tap, whether the tap runs.
+    private val manualCheckGuard = ManualCheckGuard()
+
     init {
         checkShizukuStatus()
         checkForUpdates(false)
@@ -75,14 +78,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun checkShizukuStatus() {
         val ready = ShizukuManager.isShizukuReady()
         _shizukuReady.value = ready
-        _shizukuUid.value = ShizukuManager.getUid()
-    }
-
-    fun startMonitoring(context: Context) {
-        if (_shizukuReady.value) {
-            MonitorService.start(context, null)
-            _isMonitoring.value = true
-        }
     }
 
     fun startMonitoringForApp(context: Context, packageName: String) {
@@ -99,12 +94,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // 308 (v1.0.8): the scan now reports its outcome through
     // ScanStatusTracker (rendered under the button in AppLogsScreen).
-    // The count is new crash rows recorded while the scan ran
-    // (snapshot before vs ~4 s after — the service's scan flush
-    // fires 1 s after the logcat read, and the read itself takes a
-    // moment on a busy log). A second tap while a scan is running is
-    // ignored. Without Shizuku the scan cannot run at all, so it
-    // reports Failed immediately instead of silently doing nothing.
+    // 357 (v1.0.9): the count is rows whose detectedAt falls inside
+    // the scan window (timestamp count, not list-size difference —
+    // a deletion mid-scan no longer cancels a find). The service's
+    // scan flush fires 1 s after the logcat read, and the read
+    // itself takes a moment on a busy log, hence the ~4 s wait. A
+    // second tap while a scan is running is ignored. Without
+    // Shizuku the scan cannot run at all, so it reports Failed
+    // immediately instead of silently doing nothing.
     fun scanLast5Mins(context: Context) {
         if (ScanStatusTracker.status.value is ScanStatusTracker.ScanStatus.Scanning) return
         viewModelScope.launch {
@@ -112,13 +109,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ScanStatusTracker.reportFailed("تعذّر الفحص — Shizuku غير جاهز")
                 return@launch
             }
-            val before = allCrashes.first().size
+            val scanStartedAt = System.currentTimeMillis()
             ScanStatusTracker.reportScanning()
             MonitorService.scanLast5Mins(context)
             delay(4000L)
-            val after = allCrashes.first().size
-            ScanStatusTracker.reportFinished((after - before).coerceAtLeast(0))
+            val found = ScanStatusTracker.countRecordedSince(
+                allCrashes.first().map { it.detectedAt }, scanStartedAt
+            )
+            ScanStatusTracker.reportFinished(found)
         }
+    }
+
+    // 335 (v1.0.9): the service gave up reconnecting to Shizuku —
+    // sync the flag with the real binding state instead of claiming
+    // monitoring is still on. Called from MainActivity, which
+    // bridges MonitorStoppedTracker (service side) to this ViewModel.
+    fun markMonitoringStopped() {
+        _isMonitoring.value = false
+        MonitorStoppedTracker.reset()
     }
 
     fun clearAllCrashes() {
@@ -142,7 +150,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
             when (val result = UpdateChecker.checkForUpdate(getApplication(), forceManual)) {
                 is UpdateChecker.UpdateCheckResult.UpdateAvailable -> {
-                    _updateInfo.value = result.info
+                    // 340 (v1.0.9): "لا تذكّرني اليوم" is honoured
+                    // for the AUTOMATIC check — if the user dismissed
+                    // this version's banner today, no banner until
+                    // tomorrow. A MANUAL check always shows the
+                    // banner (the user explicitly asked) and still
+                    // Toasts the result below.
+                    val dismissedToday = !forceManual &&
+                        UpdateChecker.isDismissedToday(
+                            PreferencesManager.getUpdateDismissedDate(getApplication()),
+                            LocalDate.now().toString()
+                        )
+                    if (!dismissedToday) {
+                        _updateInfo.value = result.info
+                    }
                     if (forceManual) {
                         postManualCheckResult("يوجد تحديث جديد: v${result.info.version}")
                     }
@@ -166,16 +187,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             } finally {
-                if (forceManual) _isCheckingUpdate.value = false
+                // 355 (v1.0.9): release the atomic guard with the
+                // progress flag, so a failure can never leave the
+                // button dead — the next tap acquires it again.
+                if (forceManual) {
+                    _isCheckingUpdate.value = false
+                    manualCheckGuard.release()
+                }
             }
         }
     }
 
     fun checkManualUpdate() {
-        // 307 (v1.0.8): ignore taps while a manual check is already
-        // running — without this, rapid taps stacked network calls
-        // (the O1 sequence fixed the Toast, not the waiting).
-        if (_isCheckingUpdate.value) return
+        // 307 (v1.0.8) + 355 (v1.0.9): ignore taps while a manual
+        // check is already running. The old guard read the
+        // StateFlow flag, which the launched coroutine set a frame
+        // later — two taps in the same frame both read false and
+        // both started a network check. The atomic compare-and-set
+        // decides synchronously on the tap itself: exactly one tap
+        // wins, the loser returns before any coroutine is launched.
+        if (!manualCheckGuard.tryAcquire()) return
         checkForUpdates(true)
     }
 
@@ -250,7 +281,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _manualCheckResult.value = null
     }
 
+    // 340 (v1.0.9): "لا تذكّرني اليوم" now means it — the
+    // dismissal date is stored, and the automatic check suppresses
+    // the banner until tomorrow (see checkForUpdates). The context
+    // parameter stays for the call site; the date comes from the
+    // device clock, not from the caller.
     fun dismissUpdateToday(context: Context) {
+        PreferencesManager.setUpdateDismissedDate(
+            context, LocalDate.now().toString()
+        )
         _updateInfo.value = null
     }
 }
