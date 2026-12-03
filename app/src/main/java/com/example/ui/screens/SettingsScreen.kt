@@ -24,6 +24,7 @@ fun SettingsScreen(
     onClearCrashes: () -> Unit,
     onCheckManualUpdate: () -> Unit,
     manualCheckResult: String?,
+    manualCheckSeq: Long,
     onClearManualCheckResult: () -> Unit
 ) {
     val context = LocalContext.current
@@ -31,7 +32,14 @@ fun SettingsScreen(
     var showClearDialog by remember { mutableStateOf(false) }
     var notifyCrash by remember { mutableStateOf(PreferencesManager.isNotifyCrashEnabled(context)) }
 
-    LaunchedEffect(manualCheckResult) {
+    // O1 (v1.0.7): keyed on the sequence number, not on the message
+    // text — two fast taps with the same outcome are two distinct
+    // sequence values, so each shows its own Toast. The body has no
+    // suspension point between show() and clear(), so a newer result
+    // restarts the effect instead of interleaving with this clear;
+    // the only remaining loss window is two results landing in the
+    // same composition frame.
+    LaunchedEffect(manualCheckSeq) {
         if (manualCheckResult != null) {
             Toast.makeText(context, manualCheckResult, Toast.LENGTH_LONG).show()
             // Clear it so StateFlow emits again on the next identical
