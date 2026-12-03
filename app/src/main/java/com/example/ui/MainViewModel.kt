@@ -85,13 +85,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun checkForUpdates(forceManual: Boolean) {
         viewModelScope.launch {
-            val update = UpdateChecker.checkForUpdate(getApplication(), forceManual)
-            _updateInfo.value = update
-            if (forceManual) {
-                if (update != null) {
-                    _manualCheckResult.value = "يوجد تحديث جديد: v${update.version}"
-                } else {
-                    _manualCheckResult.value = "أنت على أحدث إصدار (v${BuildConfig.VERSION_NAME})"
+            when (val result = UpdateChecker.checkForUpdate(getApplication(), forceManual)) {
+                is UpdateChecker.UpdateCheckResult.UpdateAvailable -> {
+                    _updateInfo.value = result.info
+                    if (forceManual) {
+                        _manualCheckResult.value = "يوجد تحديث جديد: v${result.info.version}"
+                    }
+                }
+                UpdateChecker.UpdateCheckResult.UpToDate -> {
+                    _updateInfo.value = null
+                    if (forceManual) {
+                        _manualCheckResult.value = "أنت على أحدث إصدار (v${BuildConfig.VERSION_NAME})"
+                    }
+                }
+                UpdateChecker.UpdateCheckResult.Failed -> {
+                    _updateInfo.value = null
+                    if (forceManual) {
+                        _manualCheckResult.value = "تعذّر فحص التحديثات — تحقق من الشبكة وحاول مجدداً"
+                    }
+                }
+                UpdateChecker.UpdateCheckResult.AlreadyCheckedToday -> {
+                    // Automatic check only (forceManual never returns this):
+                    // no banner, no message — exactly the old null behaviour.
+                    _updateInfo.value = null
                 }
             }
         }
