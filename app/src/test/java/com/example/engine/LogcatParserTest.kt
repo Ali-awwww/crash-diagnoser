@@ -203,7 +203,7 @@ class LogcatParserTest {
         val parser = LogcatParser()
         assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
         assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
-        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.NullPointerException: nothing"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: nothing"))
         // The system's "process has died" line is the same crash: the
         // fatal record comes first, the death is stashed, not lost.
         val fatal = parser.feedLine(
@@ -307,5 +307,232 @@ class LogcatParserTest {
         assertEquals("HAS_DIED", third!!.signal)
         assertEquals("com.bbb.app", third.packageName)
         assertNull(parser.flush())
+    }
+
+    // ---- v1.0.8: D5 — a "has died" line after a >2s gap is delivered ----
+
+    @Test
+    fun `has-died after timeout gap is delivered after the flushed block`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        // The exact D5 scenario: the block is open, >2s pass with no
+        // lines, then the system's "process has died" line arrives.
+        // Before v1.0.8 the timeout branch returned the flushed block
+        // and DISCARDED this line's result — the death was lost.
+        Thread.sleep(2100)
+        val fatal = parser.feedLine(
+            "12-03 10:00:03.000  1234  1234 I ActivityManager: Process com.example.app (pid 5678) has died: fore TOP"
+        )
+        assertNotNull(fatal)
+        assertEquals("FATAL_EXC", fatal!!.signal)
+        assertEquals("java.lang.RuntimeException", fatal.exceptionType)
+        // The death was stashed behind the flushed block, not dropped:
+        // the very next call delivers it, in order.
+        val died = parser.feedLine("12-03 10:00:04.000  1234  1234 I ActivityManager: Start proc com.other.app")
+        assertNotNull(died)
+        assertEquals("HAS_DIED", died!!.signal)
+        assertEquals("com.example.app", died.packageName)
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `new fatal block after timeout gap opens normally`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        Thread.sleep(2100)
+        // The re-fed line opens a NEW fatal block (its own result is
+        // null); the old block is returned first.
+        val old = parser.feedLine("12-03 10:00:03.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main")
+        assertNotNull(old)
+        assertEquals("FATAL_EXC", old!!.signal)
+        assertEquals("java.lang.RuntimeException", old.exceptionType)
+        assertNull(parser.feedLine("12-03 10:00:03.000  1234  1234 E AndroidRuntime: Process: com.other.app, PID: 9999"))
+        assertNull(parser.feedLine("12-03 10:00:03.000  1234  1234 E AndroidRuntime: java.lang.IllegalStateException: second"))
+        val second = parser.feedLine("")
+        assertNotNull(second)
+        assertEquals("FATAL_EXC", second!!.signal)
+        assertEquals("com.other.app", second.packageName)
+        assertEquals("java.lang.IllegalStateException", second.exceptionType)
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.8: F1 — draining the queue, not one crash ----
+
+    @Test
+    fun `flushAll drains a queued death and then nothing`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        // The has-died line queues [FATAL, death] and feedLine returns
+        // the FATAL; the death is still queued afterwards — the exact
+        // state at onDestroy in the F1 report (a queued crash the old
+        // single flush() at destroy would have returned — but only
+        // because it happened to be the only one; flushAll() drains
+        // the whole queue whatever it holds, so the destroy path no
+        // longer depends on the one-crash assumption).
+        val fatal = parser.feedLine(
+            "12-03 10:00:01.000  1234  1234 I ActivityManager: Process com.aaa.app (pid 1111) has died: fore TOP"
+        )
+        assertNotNull(fatal)
+        assertEquals("FATAL_EXC", fatal!!.signal)
+        val drained = parser.flushAll()
+        assertEquals(1, drained.size)
+        assertEquals("HAS_DIED", drained[0].signal)
+        assertEquals("com.aaa.app", drained[0].packageName)
+        assertEquals(0, parser.flushAll().size)
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `flushAll drains an open block and then nothing`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.other.app, PID: 9999"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.IllegalStateException: second"))
+        val drained = parser.flushAll()
+        assertEquals(1, drained.size)
+        assertEquals("FATAL_EXC", drained[0].signal)
+        assertEquals("com.other.app", drained[0].packageName)
+        assertEquals("java.lang.IllegalStateException", drained[0].exceptionType)
+        assertEquals(0, parser.flushAll().size)
+        assertNull(parser.flush())
+    }
+
+    @Test
+    fun `drainQueued delivers stashed deaths without flushing an open block`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        // First death: feedLine returns the FATAL, death stays queued.
+        assertNotNull(parser.feedLine(
+            "12-03 10:00:01.000  1234  1234 I ActivityManager: Process com.aaa.app (pid 1111) has died: fore TOP"
+        ))
+        // Second death arrives with no block open: it is returned at
+        // once by feedLine's queue rule? No — the queue is non-empty,
+        // so the fresh death is stashed behind the queued one and the
+        // OLDEST queued death is returned.
+        val oldest = parser.feedLine(
+            "12-03 10:00:01.000  1234  1234 I ActivityManager: Process com.bbb.app (pid 2222) has died: fore TOP"
+        )
+        assertNotNull(oldest)
+        assertEquals("HAS_DIED", oldest!!.signal)
+        assertEquals("com.aaa.app", oldest.packageName)
+        // One death is still queued; drainQueued delivers it — and a
+        // block opened afterwards is NOT flushed by the drain.
+        val queued = parser.drainQueued()
+        assertEquals(1, queued.size)
+        assertEquals("com.bbb.app", queued[0].packageName)
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertTrue(parser.drainQueued().isEmpty())
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        // The block is still open (drainQueued never flushes it) — a
+        // plain flush proves it is still there.
+        val block = parser.flush()
+        assertNotNull(block)
+        assertEquals("FATAL_EXC", block!!.signal)
+    }
+
+    // ---- v1.0.8: 305 — native attribution without a tombstone header ----
+
+    @Test
+    fun `native crash attributed from fatal signal line alone`() {
+        val parser = LogcatParser()
+        // No "*** *** ***" trigger with a header, no ">>> pkg <<<"
+        // anywhere — just the libc Fatal signal line, whose pid
+        // parentheses carry the process (package) name.
+        assertNull(parser.feedLine(
+            "12-03 10:00:00.000  1234  1234 F libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 1234 (main), pid 1234 (com.example.app)"
+        ))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("NATIVE", crash!!.signal)
+        assertEquals("com.example.app", crash.packageName)
+    }
+
+    @Test
+    fun `native crash after tombstone trigger attributed from signal line`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 F DEBUG: *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***"))
+        assertNull(parser.feedLine(
+            "12-03 10:00:00.500  1234  1234 F libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 1234 (main), pid 1234 (com.example.app)"
+        ))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("NATIVE", crash!!.signal)
+        assertEquals("com.example.app", crash.packageName)
+    }
+
+    @Test
+    fun `native crash with bare process name stays unknown`() {
+        val parser = LogcatParser()
+        // "surfaceflinger" is a process name, not a package — it must
+        // NOT be attributed as one; the crash stays openly unknown.
+        assertNull(parser.feedLine(
+            "12-03 10:00:00.000  1234  1234 F libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 1234 (main), pid 1234 (surfaceflinger)"
+        ))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("NATIVE", crash!!.signal)
+        assertEquals("unknown.native.app", crash.packageName)
+    }
+
+    @Test
+    fun `tombstone header still wins over signal line`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 F DEBUG: *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 I DEBUG: pid: 1234, tid: 1234, name: main  >>> com.header.app <<<"))
+        assertNull(parser.feedLine(
+            "12-03 10:00:00.500  1234  1234 F libc: Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 1234 (main), pid 1234 (com.signal.app)"
+        ))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("NATIVE", crash!!.signal)
+        assertEquals("com.header.app", crash.packageName)
+    }
+
+    // ---- v1.0.8 fix round: F-B1 — '$' nested exception names ----
+
+    @Test
+    fun `resources not found exception keeps full nested name and diagnoses key 22`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        // The real crash line: a nested class name with '$'. Before
+        // the fix the parser truncated this to "NotFoundException"
+        // and the diagnosis fell through to key 18 (unknown cause).
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: android.content.res.Resources\$NotFoundException: Resource ID #0x7f010001"))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("com.example.app", crash!!.packageName)
+        assertEquals("FATAL_EXC", crash.signal)
+        assertEquals("android.content.res.Resources\$NotFoundException", crash.exceptionType)
+        assertTrue(crash.exceptionMessage.contains("Resource ID #0x7f010001"))
+        // End-to-end: parser output straight into the engine.
+        val diagnosis = DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal)
+        assertEquals(22, diagnosis.key)
+    }
+
+    @Test
+    fun `caused-by resources not found keeps full nested name and diagnoses key 22`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: Unable to start activity"))
+        // The same '$' capture runs on "Caused by:" lines, where the
+        // deepest cause wins — it must keep the full nested name too.
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Caused by: android.content.res.Resources\$NotFoundException: Resource ID #0x7f010001"))
+        val crash = parser.feedLine("")
+        assertNotNull(crash)
+        assertEquals("FATAL_EXC", crash!!.signal)
+        assertEquals("android.content.res.Resources\$NotFoundException", crash.exceptionType)
+        val diagnosis = DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal)
+        assertEquals(22, diagnosis.key)
     }
 }
