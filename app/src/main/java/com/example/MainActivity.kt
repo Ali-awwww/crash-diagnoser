@@ -27,6 +27,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.CrashDatabase
 import com.example.data.CrashEntity
+import com.example.data.PreferencesManager
+import com.example.service.MonitorStoppedTracker
 import com.example.service.ShizukuManager
 import com.example.ui.MainViewModel
 import com.example.ui.screens.*
@@ -34,19 +36,18 @@ import com.example.ui.theme.*
 import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity() {
+    // 344 (v1.0.9): the result is recorded, not ignored — the
+    // question counts whether it is granted or denied, so a denial
+    // is not re-asked at every launch (the banner takes over).
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+    ) { _ ->
+        PreferencesManager.setNotificationPermissionAsked(applicationContext, true)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
 
         setContent {
             CrashDiagnoserTheme {
@@ -59,6 +60,12 @@ class MainActivity : ComponentActivity() {
                 val manualCheckSeq by viewModel.manualCheckSeq.collectAsState()
                 // 307 (v1.0.8): manual update-check progress.
                 val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+                // 335 (v1.0.9): the service gave up reconnecting —
+                // the bridge to viewModel.markMonitoringStopped().
+                val monitoringStopped by MonitorStoppedTracker.stopped.collectAsState()
+                LaunchedEffect(monitoringStopped) {
+                    if (monitoringStopped) viewModel.markMonitoringStopped()
+                }
 
                 // 309 (v1.0.8): the Shizuku permission result listener
                 // — before this, the 1001 request had NO result
@@ -97,6 +104,44 @@ class MainActivity : ComponentActivity() {
                 var selectedCrashId by remember { mutableStateOf<Long?>(null) }
                 val context = LocalContext.current
                 var selectedCrashObj by remember { mutableStateOf<CrashEntity?>(null) }
+
+                // 344 (v1.0.9): ask ONCE, with an explanation first.
+                // Before this the permission was requested at every
+                // launch and the result ignored, so a user who denied
+                // it was nagged forever. Now the question is asked at
+                // most once ever (granted or denied — asking counts);
+                // after a denial the banner below (with "فتح
+                // الإعدادات") is the only reminder. Pre-Android-13
+                // devices need no runtime permission at all.
+                var showNotifRationale by remember { mutableStateOf(false) }
+                val needsNotifAsk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                    !PreferencesManager.isNotificationPermissionAsked(context)
+                LaunchedEffect(needsNotifAsk) {
+                    if (needsNotifAsk) showNotifRationale = true
+                }
+                if (showNotifRationale) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            PreferencesManager.setNotificationPermissionAsked(context, true)
+                            showNotifRationale = false
+                        },
+                        title = { Text("الإشعارات") },
+                        text = { Text("نرسل إشعاراً عند كل كراش — بدون هذا الإذن لن تصلك تنبيهات الأعطال، وستبقى لافتة التذكير في الأعلى.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showNotifRationale = false
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }) { Text("السماح بالإشعارات", color = CyberPrimary) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                PreferencesManager.setNotificationPermissionAsked(context, true)
+                                showNotifRationale = false
+                            }) { Text("ليس الآن") }
+                        }
+                    )
+                }
 
                 DisposableEffect(Unit) {
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
