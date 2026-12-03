@@ -203,7 +203,7 @@ class LogcatParserTest {
         val parser = LogcatParser()
         assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
         assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
-        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: nothing"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.NullPointerException: nothing"))
         // The system's "process has died" line is the same crash: the
         // fatal record comes first, the death is stashed, not lost.
         val fatal = parser.feedLine(
