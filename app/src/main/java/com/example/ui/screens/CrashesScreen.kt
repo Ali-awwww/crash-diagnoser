@@ -7,12 +7,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CrashEntity
+import com.example.data.CrashSearch
+import com.example.data.CrashSearchItem
 import com.example.engine.DiagnosisEngine
 import com.example.ui.theme.*
 
@@ -24,6 +30,24 @@ fun CrashesScreen(
     // Defaults to a no-op so existing callers/tests keep compiling.
     onExportZip: () -> Unit = {}
 ) {
+    // 341 (v1.0.9): text search over the log — app label, package,
+    // exception type or message. CrashSearch is the pure, tested
+    // filter; the screen only maps entities to its items.
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredCrashes = if (searchQuery.isBlank()) {
+        crashes
+    } else {
+        val items = crashes.map {
+            CrashSearchItem(it.packageName, it.appLabel, it.exceptionType, it.exceptionMessage)
+        }
+        val matched = CrashSearch.filter(items, searchQuery).toSet()
+        crashes.filter {
+            matched.contains(
+                CrashSearchItem(it.packageName, it.appLabel, it.exceptionType, it.exceptionMessage)
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -55,7 +79,17 @@ fun CrashesScreen(
             }
         }
 
-        if (crashes.isEmpty()) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("بحث في السجل (تطبيق / نوع / رسالة)...") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            singleLine = true
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+
+        if (filteredCrashes.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -63,7 +97,10 @@ fun CrashesScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "لا كراشات مسجلة بعد — حين يتعطل تطبيق ستراه هنا.",
+                    text = if (searchQuery.isBlank())
+                        "لا كراشات مسجلة بعد — حين يتعطل تطبيق ستراه هنا."
+                    else
+                        "لا نتائج مطابقة للبحث.",
                     color = CyberTextSecondary,
                     fontSize = 16.sp,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -74,7 +111,7 @@ fun CrashesScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(crashes, key = { it.id }) { crash ->
+                items(filteredCrashes, key = { it.id }) { crash ->
                     val diagnosis = DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal)
                     Card(
                         modifier = Modifier
