@@ -120,6 +120,57 @@ object DiagnosisEngine {
                 "أعد تشغيل التطبيق. إن تكرر، أبلغ المطوّر.",
                 "مؤكد"
             )
+            // 312 (v1.0.8): network + display exceptions (extension of
+            // D18). Keys 20–25 are the first free keys — 1–19 were all
+            // in use (13/18 are the generic fallbacks). The `message`
+            // parameter is used here for the first time (D14, partial):
+            // key 20 distinguishes "cannot resolve the host" (no
+            // internet / DNS) from a refused connection (server down)
+            // by the message text.
+            exc.contains("unknownhostexception") || exc.contains("connectexception") -> {
+                val msgLower = message.lowercase()
+                if (msgLower.contains("resolve") || msgLower.contains("unknown host") ||
+                    msgLower.contains("no address")
+                ) {
+                    DiagnosisResult(
+                        20,
+                        "تعذّر الوصول إلى الإنترنت — لم يُعثَر على عنوان الخادم",
+                        "1. تأكد أن الإنترنت يعمل (جرّب فتح صفحة في المتصفح).\n2. إن كان الإنترنت يعمل وتطبيق واحد فقط يفشل، فالخادم نفسه متوقف — أعد المحاولة لاحقاً.",
+                        "محتمل"
+                    )
+                } else {
+                    DiagnosisResult(
+                        20,
+                        "تعذّر الاتصال بالخادم — رفض الاتصال أو لم يستجب",
+                        "1. تأكد أن الإنترنت يعمل.\n2. إن كان الإنترنت يعمل، فالخادم متوقف أو محجوب — أعد المحاولة لاحقاً.",
+                        "محتمل"
+                    )
+                }
+            }
+            exc.contains("sockettimeoutexception") -> DiagnosisResult(
+                21,
+                "انتهت مهلة الاتصال — الشبكة بطيئة أو الخادم لا يرد",
+                "1. تأكد من قوة الإشارة (جرّب شبكة أخرى إن أمكن).\n2. أعد المحاولة لاحقاً؛ إن تكرر مع تطبيق واحد فقط، فالمشكلة في خادمه.",
+                "محتمل"
+            )
+            exc.contains("resources\$notfoundexception") || exc.contains("inflateexception") -> DiagnosisResult(
+                22,
+                "تعذّر عرض الشاشة — ملف واجهة مفقود أو تالف داخل التطبيق",
+                "1. حدّث التطبيق لآخر نسخة.\n2. إن استمر، امسح ذاكرة التطبيق المؤقتة من الإعدادات.\n3. إن بقي، أبلغ مطوّر التطبيق (انسخ السجل وأرسله له).",
+                "مؤكد"
+            )
+            exc.contains("concurrentmodificationexception") -> DiagnosisResult(
+                23,
+                "التطبيق عدّل قائمة أثناء قراءتها — خلل داخلي في التزامن",
+                "أعد تشغيل التطبيق. إن تكرر، أبلغ المطوّر.",
+                "مؤكد"
+            )
+            exc.contains("calledfromwrongthreadexception") -> DiagnosisResult(
+                24,
+                "التطبيق حاول تحديث الشاشة من خيط غير خيط الواجهة — خلل داخلي",
+                "أعد تشغيل التطبيق. إن تكرر، أبلغ المطوّر.",
+                "مؤكد"
+            )
             exc.contains("runtimeexception") -> DiagnosisResult(
                 13,
                 "خطأ عام داخل التطبيق أثناء تشغيل شاشة أو خدمة",
