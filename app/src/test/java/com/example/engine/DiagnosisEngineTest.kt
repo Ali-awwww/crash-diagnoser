@@ -113,4 +113,35 @@ class DiagnosisEngineTest {
         assertEquals(13, DiagnosisEngine.diagnose("java.lang.RuntimeException", "", "FATAL_EXC").key)
         assertEquals(18, DiagnosisEngine.diagnose("com.example.SomeOddException", "", "FATAL_EXC").key)
     }
+
+    // ---- v1.0.9: 354 — neutral wording when the message is blank ----
+
+    @Test
+    fun `unknown host with blank message is neutral not refused`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.net.UnknownHostException", "", "FATAL_EXC"
+        )
+        assertEquals(20, result.key)
+        assertTrue(result.reasonAr.contains("غير واضح"))
+        assertTrue(!result.reasonAr.contains("رفض"))
+    }
+
+    @Test
+    fun `connect exception with whitespace-only message is neutral`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.net.ConnectException", "   ", "FATAL_EXC"
+        )
+        assertEquals(20, result.key)
+        assertTrue(result.reasonAr.contains("غير واضح"))
+    }
+
+    @Test
+    fun `connect exception with a real refused message keeps the refused wording`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.net.ConnectException", "Connection refused", "FATAL_EXC"
+        )
+        assertEquals(20, result.key)
+        assertTrue(result.reasonAr.contains("رفض الاتصال"))
+    }
+
 }
