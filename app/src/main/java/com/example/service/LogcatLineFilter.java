@@ -55,7 +55,28 @@ class LogcatLineFilter {
         }
         if (anrFollowActive) {
             anrFollowCount++;
-            if (line.contains("ActivityManager") && anrFollowCount <= ANR_FOLLOW_MAX_LINES) {
+            // 347 (v1.0.9): an "ANR in" line for ANOTHER package
+            // closes the window — the lines after it belong to that
+            // app's ANR, and the next "Reason:" line would be the
+            // other app's reason, not our target's. Fall through to
+            // the normal checks, which reject it (no package match,
+            // system_server pid). An "ANR in <target>" line restarts
+            // the window instead (a second ANR for our own app).
+            // NOTE: a foreign ANR must ALSO skip the ActivityManager
+            // follow-through accept just below — without the
+            // foreignAnr guard the closing line itself was accepted
+            // by it (it IS an ActivityManager line within the count).
+            boolean foreignAnr = false;
+            if (line.contains("ANR in ")) {
+                if (containsPackage(line, targetPackage)) {
+                    anrFollowCount = 0;
+                    return true;
+                }
+                anrFollowActive = false;
+                anrFollowCount = 0;
+                foreignAnr = true;
+            }
+            if (!foreignAnr && line.contains("ActivityManager") && anrFollowCount <= ANR_FOLLOW_MAX_LINES) {
                 if (line.contains("Reason:")) {
                     anrFollowActive = false;
                     anrFollowCount = 0;
