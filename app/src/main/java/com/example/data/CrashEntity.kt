@@ -10,7 +10,7 @@ data class CrashEntity(
     val packageName: String,
     val appLabel: String,
     val detectedAt: Long,
-    val signal: String, // FATAL_EXC | HAS_DIED | NATIVE
+    val signal: String, // FATAL_EXC | HAS_DIED | NATIVE | ANR
     val exceptionType: String,
     val exceptionMessage: String,
     val diagnosisKey: Int,
