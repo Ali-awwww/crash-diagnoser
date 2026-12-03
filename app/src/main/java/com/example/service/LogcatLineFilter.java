@@ -68,7 +68,7 @@ class LogcatLineFilter {
             anrFollowCount = 0;
         }
         if (line.contains("ActivityManager") && line.contains("ANR in ")
-                && line.contains(targetPackage)) {
+                && containsPackage(line, targetPackage)) {
             anrFollowActive = true;
             anrFollowCount = 0;
             return true;
@@ -80,7 +80,42 @@ class LogcatLineFilter {
         // Crash lines carry the package name in their text (e.g.
         // "Process: com.foo.bar, PID: ..."), so accept them even when
         // the app is already dead and pidof finds no PID.
-        return line.contains(targetPackage);
+        // 311 (v1.0.8): exact full-package match, not contains() —
+        // the old rule also matched sibling packages
+        // ("com.example.app" matched "com.example.app2" /
+        // ".debug"), leaking foreign lines into the parser.
+        return containsPackage(line, targetPackage);
+    }
+
+    /**
+     * True when {@code line} mentions exactly {@code pkg} as a whole
+     * package name. The character before the occurrence (if any) and
+     * the character after it (if any) must both be package
+     * boundaries — anything that is not a letter, digit, underscore
+     * or dot. A dot is deliberately NOT a boundary: "com.example.app"
+     * inside "com.example.app.debug" or "foo.com.example.app" is a
+     * longer, different package, not a match. Separators that DO
+     * bound a package: space, comma, paren, slash, colon, quote,
+     * angle brackets, end of line — e.g. "Process: com.example.app,
+     * PID:", "(com.example.app/.MainActivity)", "ANR in
+     * com.example.app (", "&gt;&gt;&gt; com.example.app &lt;&lt;&lt;".
+     */
+    static boolean containsPackage(String line, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        int from = 0;
+        while (true) {
+            int idx = line.indexOf(pkg, from);
+            if (idx < 0) return false;
+            boolean beforeOk = idx == 0 || isPackageBoundary(line.charAt(idx - 1));
+            int after = idx + pkg.length();
+            boolean afterOk = after >= line.length() || isPackageBoundary(line.charAt(after));
+            if (beforeOk && afterOk) return true;
+            from = idx + 1;
+        }
+    }
+
+    private static boolean isPackageBoundary(char c) {
+        return !(Character.isLetterOrDigit(c) || c == '_' || c == '.');
     }
 
     static String extractPid(String line) {
