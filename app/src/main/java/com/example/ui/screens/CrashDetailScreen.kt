@@ -11,7 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +33,7 @@ fun CrashDetailScreen(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    var showDeleteDialog by remember { mutableStateOf(false) }
     val diagnosis = DiagnosisEngine.diagnose(crash.exceptionType, crash.exceptionMessage, crash.signal)
     val sdf = SimpleDateFormat("yyyy/MM/dd - HH:mm:ss", Locale.getDefault())
     val formattedTime = sdf.format(Date(crash.detectedAt))
@@ -209,7 +210,7 @@ fun CrashDetailScreen(
 
         // Delete Button
         Button(
-            onClick = onDelete,
+            onClick = { showDeleteDialog = true },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -223,5 +224,26 @@ fun CrashDetailScreen(
                 fontWeight = FontWeight.Bold
             )
         }
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("تأكيد الحذف") },
+            text = { Text("هل أنت متأكد من حذف هذا السجل؟ لا يمكن التراجع عن الحذف.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete()
+                    showDeleteDialog = false
+                }) {
+                    Text("حذف", color = CyberError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 }
