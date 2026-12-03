@@ -27,9 +27,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.CrashDatabase
 import com.example.data.CrashEntity
+import com.example.service.ShizukuManager
 import com.example.ui.MainViewModel
 import com.example.ui.screens.*
 import com.example.ui.theme.*
+import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -55,6 +57,39 @@ class MainActivity : ComponentActivity() {
                 val updateInfo by viewModel.updateInfo.collectAsState()
                 val manualCheckResult by viewModel.manualCheckResult.collectAsState()
                 val manualCheckSeq by viewModel.manualCheckSeq.collectAsState()
+                // 307 (v1.0.8): manual update-check progress.
+                val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+
+                // 309 (v1.0.8): the Shizuku permission result listener
+                // — before this, the 1001 request had NO result
+                // handler anywhere in the tree, and a grant was only
+                // noticed on the next ON_RESUME via checkShizukuStatus.
+                // Now a grant refreshes the state the moment it
+                // arrives (the prompt screen disappears without
+                // waiting for a resume), and a denial Toasts why
+                // monitoring cannot work. Registered for the lifetime
+                // of this composition; the request code is the named
+                // constant shared with ShizukuPromptScreen.
+                val shizukuPermissionListener = remember {
+                    Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+                        if (requestCode == ShizukuManager.PERMISSION_REQUEST_CODE) {
+                            viewModel.checkShizukuStatus()
+                            if (grantResult != PackageManager.PERMISSION_GRANTED) {
+                                android.widget.Toast.makeText(
+                                    applicationContext,
+                                    "تم رفض إذن Shizuku — لن تعمل المراقبة بدونه",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }
+                DisposableEffect(shizukuPermissionListener) {
+                    Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+                    onDispose {
+                        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+                    }
+                }
 
                 var currentTab by remember { mutableStateOf(0) }
                 var selectedAppPkg by remember { mutableStateOf<String?>(null) }
@@ -216,14 +251,18 @@ class MainActivity : ComponentActivity() {
                                         )
                                         1 -> CrashesScreen(
                                             crashes = allCrashes,
-                                            onCrashClick = { id -> selectedCrashId = id }
+                                            onCrashClick = { id -> selectedCrashId = id },
+                                            // P4 (v1.0.8): ZIP export of
+                                            // the whole log + device info.
+                                            onExportZip = { viewModel.exportCrashesAsZip(context, allCrashes) }
                                         )
                                         2 -> SettingsScreen(
                                             onClearCrashes = { viewModel.clearAllCrashes() },
                                             onCheckManualUpdate = { viewModel.checkManualUpdate() },
                                             manualCheckResult = manualCheckResult,
                                             manualCheckSeq = manualCheckSeq,
-                                            onClearManualCheckResult = { viewModel.clearManualCheckResult() }
+                                            onClearManualCheckResult = { viewModel.clearManualCheckResult() },
+                                            isCheckingUpdate = isCheckingUpdate
                                         )
                                     }
                                 }
