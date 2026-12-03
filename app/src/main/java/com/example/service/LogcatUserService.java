@@ -28,6 +28,10 @@ public class LogcatUserService extends ILogcatService.Stub {
     private ScheduledExecutorService pidCheckerService;
     private String targetPackage = null;
     private final Set<String> activePids = new HashSet<>();
+    // The line filter (LogcatLineFilter, pure Java): one shared filter
+    // for the live stream and the 5-minute scan, including the ANR
+    // follow-through window (E2, v1.0.7).
+    private final LogcatLineFilter lineFilter = new LogcatLineFilter();
     private final RemoteCallbackList<ILogLinesCallback> callbacks = new RemoteCallbackList<>();
     private final List<String> liveBatch = new ArrayList<>();
     private ScheduledExecutorService flushService;
@@ -40,6 +44,7 @@ public class LogcatUserService extends ILogcatService.Stub {
     @Override
     public synchronized void setTargetPackage(String packageName) {
         this.targetPackage = packageName;
+        lineFilter.setTargetPackage(packageName);
         activePids.clear();
         if (packageName != null && !packageName.isEmpty()) {
             updatePids();
@@ -103,22 +108,12 @@ public class LogcatUserService extends ILogcatService.Stub {
                 BufferedReader reader = new BufferedReader(new InputStreamReader(logcatProcess.getInputStream()));
                 String line;
                 while (isRunning.get() && (line = reader.readLine()) != null) {
-                    if (targetPackage != null && !targetPackage.isEmpty()) {
-                        String pid = extractPid(line);
-                        boolean match = false;
-                        synchronized (activePids) {
-                            if (pid != null && activePids.contains(pid)) {
-                                match = true;
-                            }
-                        }
-                        // Crash lines carry the package name in their text
-                        // (e.g. "Process: com.foo.bar, PID: ..."), so accept
-                        // them even when the app is already dead and pidof
-                        // finds no PID.
-                        if (!match && line.contains(targetPackage)) {
-                            match = true;
-                        }
-                        if (!match) {
+                    // One shared filter (see LogcatLineFilter): pid match,
+                    // package text in the line, or the ANR follow-through
+                    // window. activePids is read under its own lock
+                    // because updatePids() mutates it every 2 seconds.
+                    synchronized (activePids) {
+                        if (!lineFilter.accept(line, activePids)) {
                             continue;
                         }
                     }
@@ -144,19 +139,6 @@ public class LogcatUserService extends ILogcatService.Stub {
         });
     }
 
-    private String extractPid(String line) {
-        try {
-            String[] parts = line.trim().split("\\s+");
-            if (parts.length >= 3) {
-                String potentialPid = parts[2];
-                if (potentialPid.matches("\\d+")) {
-                    return potentialPid;
-                }
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
     @Override
     public void stopStreaming() {
         stopStreamingInternal();
@@ -173,20 +155,9 @@ public class LogcatUserService extends ILogcatService.Stub {
                 String line;
                 List<String> batch = new ArrayList<>(50);
                 while ((line = reader.readLine()) != null) {
-                    if (targetPackage != null && !targetPackage.isEmpty()) {
-                        String pid = extractPid(line);
-                        boolean match = false;
-                        synchronized (activePids) {
-                            if (pid != null && activePids.contains(pid)) {
-                                match = true;
-                            }
-                        }
-                        // A dead app has no PID, but its crash lines carry
-                        // the package name in their text — accept those.
-                        if (!match && line.contains(targetPackage)) {
-                            match = true;
-                        }
-                        if (!match) {
+                    // Same shared filter as the live stream.
+                    synchronized (activePids) {
+                        if (!lineFilter.accept(line, activePids)) {
                             continue;
                         }
                     }
