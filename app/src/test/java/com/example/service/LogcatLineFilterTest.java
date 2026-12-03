@@ -177,6 +177,31 @@ public class LogcatLineFilterTest {
         assertFalse(filter.accept(amLine("Reason: Input dispatching timed out"), TARGET_PIDS));
     }
 
+    // ---- v1.0.9: 347 — a foreign ANR closes the follow window ----
+
+    @Test
+    public void foreignAnrClosesTheFollowWindow() {
+        LogcatLineFilter filter = perAppFilter();
+        assertTrue(filter.accept(amLine("ANR in com.example.app"), TARGET_PIDS));
+        // A second ANR, for ANOTHER app, while our window is open:
+        // the line itself is rejected, and — the point of 347 — the
+        // window closes, so the OTHER app's Reason: line that follows
+        // is not accepted as our target's reason.
+        assertFalse(filter.accept(amLine("ANR in com.other.app"), TARGET_PIDS));
+        assertFalse(filter.accept(amLine("Reason: Input dispatching timed out"), TARGET_PIDS));
+    }
+
+    @Test
+    public void secondAnrForTargetRestartsTheWindow() {
+        LogcatLineFilter filter = perAppFilter();
+        assertTrue(filter.accept(amLine("ANR in com.example.app"), TARGET_PIDS));
+        // A second ANR for OUR app re-opens the window instead of
+        // closing it: its PID:/Reason: lines still pass.
+        assertTrue(filter.accept(amLine("ANR in com.example.app"), TARGET_PIDS));
+        assertTrue(filter.accept(amLine("PID: 5678"), TARGET_PIDS));
+        assertTrue(filter.accept(amLine("Reason: Input dispatching timed out"), TARGET_PIDS));
+    }
+
     @Test
     public void containsPackageBoundaryRule() {
         assertTrue(LogcatLineFilter.containsPackage("Process: com.example.app, PID: 1", "com.example.app"));
