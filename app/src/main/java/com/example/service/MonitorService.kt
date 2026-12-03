@@ -20,12 +20,22 @@ import com.example.engine.LogcatParser
 import com.example.service.ILogcatService
 import com.example.service.ILogLinesCallback
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import rikka.shizuku.Shizuku
 
 class MonitorService : Service() {
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
     private val parser = LogcatParser()
+    // Serializes every access to the shared LogcatParser (D3): batches from
+    // onLines, the scan flush and the onDestroy flush all go through this
+    // one mutex, so two batches can never interleave lines inside feedLine
+    // and corrupt its block state. The lock is held only while feeding /
+    // flushing the parser — never across handleParsedCrash (DB + notify) —
+    // so a slow write cannot stall the next batch, and onDestroy's
+    // runBlocking flush cannot deadlock against a batch held in DB work.
+    private val parserMutex = Mutex()
     private var logcatService: ILogcatService? = null
     private var isBound = false
     private var retryCount = 0
@@ -49,18 +59,19 @@ class MonitorService : Service() {
         override fun onLines(lines: List<String>) {
             LogActivityTracker.recordLogReceived()
             serviceScope.launch {
-                for (line in lines) {
-                    val parsed = parser.feedLine(line)
-                    if (parsed != null) {
-                        if (targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage) {
-                            handleParsedCrash(parsed)
-                        }
+                // Parse the whole batch under the mutex, collect any
+                // completed crashes, then handle them after releasing it.
+                val parsedCrashes = parserMutex.withLock {
+                    val found = mutableListOf<com.example.engine.ParsedCrash>()
+                    for (line in lines) {
+                        parser.feedLine(line)?.let { found.add(it) }
                     }
+                    parser.checkTimeout()?.let { found.add(it) }
+                    found
                 }
-                val timedOut = parser.checkTimeout()
-                if (timedOut != null) {
-                    if (targetPackage == null || targetPackage!!.isEmpty() || timedOut.packageName == targetPackage) {
-                        handleParsedCrash(timedOut)
+                for (parsed in parsedCrashes) {
+                    if (targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage) {
+                        handleParsedCrash(parsed)
                     }
                 }
             }
@@ -243,7 +254,7 @@ class MonitorService : Service() {
             logcatService?.scanLast5Mins()
             serviceScope.launch {
                 delay(1000L)
-                val pending = parser.flush()
+                val pending = parserMutex.withLock { parser.flush() }
                 if (pending != null) {
                     if (targetPackage == null || targetPackage!!.isEmpty() || pending.packageName == targetPackage) {
                         handleParsedCrash(pending)
@@ -261,7 +272,11 @@ class MonitorService : Service() {
         super.onDestroy()
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
-        val pending = parser.flush()
+        // Flush under the same mutex: a batch being parsed concurrently
+        // must finish first, so onDestroy cannot steal a half-fed block.
+        // The lock is only held for the flush itself, never for the DB
+        // write in handleParsedCrash (see the field comment).
+        val pending = runBlocking { parserMutex.withLock { parser.flush() } }
         if (pending != null) {
             runBlocking {
                 handleParsedCrash(pending)
