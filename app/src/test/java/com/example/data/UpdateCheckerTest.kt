@@ -76,4 +76,15 @@ class UpdateCheckerTest {
         // rejects any segment that does not fit in an Int as Failed.
         assertFalse(UpdateChecker.isNewerVersion("1.0.6", "1.0.99999999999999999999"))
     }
+
+    // ---- v1.0.9: 340 — "don't remind me today" is a date comparison ----
+
+    @Test
+    fun `dismissed today suppresses only today`() {
+        assertTrue(UpdateChecker.isDismissedToday("2026-12-03", "2026-12-03"))
+        assertFalse(UpdateChecker.isDismissedToday("2026-12-02", "2026-12-03"))
+        assertFalse(UpdateChecker.isDismissedToday("2026-12-04", "2026-12-03"))
+        assertFalse(UpdateChecker.isDismissedToday("", "2026-12-03"))
+    }
+
 }
