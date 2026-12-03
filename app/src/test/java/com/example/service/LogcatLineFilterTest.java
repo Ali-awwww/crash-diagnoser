@@ -138,4 +138,54 @@ public class LogcatLineFilterTest {
         assertNull(LogcatLineFilter.extractPid("short line"));
         assertNull(LogcatLineFilter.extractPid(""));
     }
+
+    // ---- v1.0.8: 311 — exact full-package match, not contains() ----
+
+    @Test
+    public void siblingPackageLinesAreDropped() {
+        LogcatLineFilter filter = perAppFilter();
+        // com.example.app2 and com.example.app.debug are DIFFERENT
+        // packages. Before v1.0.8 contains() let both through.
+        assertFalse(filter.accept(
+                line("1234", "AndroidRuntime", "Process: com.example.app2, PID: 9999"), TARGET_PIDS));
+        assertFalse(filter.accept(
+                line("1234", "AndroidRuntime", "Process: com.example.app.debug, PID: 9999"), TARGET_PIDS));
+        assertFalse(filter.accept(amLine("Start proc com.example.app2"), TARGET_PIDS));
+        // A longer package that merely ENDS with the target is foreign too.
+        assertFalse(filter.accept(amLine("Start proc foo.com.example.app"), TARGET_PIDS));
+    }
+
+    @Test
+    public void exactPackageStillAcceptedInEverySeparatorShape() {
+        LogcatLineFilter filter = perAppFilter();
+        assertTrue(filter.accept(
+                line("1234", "AndroidRuntime", "Process: com.example.app, PID: 9999"), TARGET_PIDS));
+        assertTrue(filter.accept(amLine("ANR in com.example.app (com.example.app/.MainActivity)"), TARGET_PIDS));
+        assertTrue(filter.accept(amLine("Start proc com.example.app"), TARGET_PIDS));
+        assertTrue(filter.accept(
+                line("1234", "DEBUG", "pid: 1234, tid: 1234, name: main  >>> com.example.app <<<"), TARGET_PIDS));
+        assertTrue(filter.accept(
+                line("1234", "SomeApp", "\"com.example.app\" started"), TARGET_PIDS));
+    }
+
+    @Test
+    public void siblingAnrDoesNotOpenWindow() {
+        LogcatLineFilter filter = perAppFilter();
+        // "ANR in com.example.app2" must not open the follow-through
+        // window for the target — before v1.0.8 contains() opened it.
+        assertFalse(filter.accept(amLine("ANR in com.example.app2"), TARGET_PIDS));
+        assertFalse(filter.accept(amLine("Reason: Input dispatching timed out"), TARGET_PIDS));
+    }
+
+    @Test
+    public void containsPackageBoundaryRule() {
+        assertTrue(LogcatLineFilter.containsPackage("Process: com.example.app, PID: 1", "com.example.app"));
+        assertTrue(LogcatLineFilter.containsPackage("com.example.app", "com.example.app"));
+        assertFalse(LogcatLineFilter.containsPackage("com.example.app2", "com.example.app"));
+        assertFalse(LogcatLineFilter.containsPackage("com.example.app.debug", "com.example.app"));
+        assertFalse(LogcatLineFilter.containsPackage("xcom.example.app", "com.example.app"));
+        assertFalse(LogcatLineFilter.containsPackage("foo.com.example.app", "com.example.app"));
+        assertFalse(LogcatLineFilter.containsPackage("", "com.example.app"));
+        assertFalse(LogcatLineFilter.containsPackage("anything", ""));
+    }
 }
