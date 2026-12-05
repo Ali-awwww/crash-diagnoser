@@ -47,6 +47,10 @@ fun AppSelectionScreen(
     val appsList by viewModel.appsList.collectAsState()
     val allInstalledPackages by viewModel.allInstalledPackages.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    // 442 (v1.0.10): the load error, if the PackageManager read
+    // failed — the screen shows it with a retry button instead of
+    // a permanent spinner.
+    val loadError by viewModel.loadError.collectAsState()
     // 306 (v1.0.8): the validation error for the manual field, or
     // null when the field is valid / untouched. Transient UI state —
     // it belongs to the text just typed, so it stays local.
@@ -101,6 +105,23 @@ fun AppSelectionScreen(
             shape = RoundedCornerShape(12.dp),
             singleLine = true
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 448 (v1.0.10): global monitoring — watch every app at
+        // once. An empty package is the global target: the service
+        // and the remote filter both treat it as "no filter"
+        // (matchesTarget / LogcatLineFilter), and AppLogsScreen
+        // shows the unfiltered list. Noisy by nature — one row per
+        // app's crashes — but it is the only way to catch a crash
+        // in an app the user has not picked yet.
+        OutlinedButton(
+            onClick = { onAppSelected("", "كل التطبيقات") },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text("مراقبة كل التطبيقات", color = CyberPrimary, fontWeight = FontWeight.Bold)
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -191,6 +212,30 @@ fun AppSelectionScreen(
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = CyberPrimary)
+            }
+        } else if (loadError != null) {
+            // 442 (v1.0.10): the load failed — say so, with a
+            // retry that actually re-runs the load (the ViewModel
+            // resets `loaded` on failure).
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = loadError!!,
+                    color = CyberError,
+                    fontSize = 15.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = { viewModel.loadApps() },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyberPrimary),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("إعادة المحاولة", color = CyberSurface, fontWeight = FontWeight.Bold)
+                }
             }
         } else {
             LazyColumn(

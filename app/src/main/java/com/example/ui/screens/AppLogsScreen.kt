@@ -34,7 +34,10 @@ fun AppLogsScreen(
     onCrashClick: (Long) -> Unit,
     onBack: () -> Unit
 ) {
-    val appCrashes = crashes.filter { it.packageName == packageName }
+    // 448 (v1.0.10): an empty packageName means GLOBAL mode
+    // (every app) — the list is unfiltered instead of empty.
+    val appCrashes = if (packageName.isEmpty()) crashes
+    else crashes.filter { it.packageName == packageName }
     // 308 (v1.0.8): the outcome of the last "scan last 5 minutes"
     // run — scanning / found N / none / failed — rendered under the
     // button so success, emptiness and failure are distinguishable.
@@ -46,7 +49,12 @@ fun AppLogsScreen(
                 title = {
                     Column {
                         Text(text = appLabel, color = CyberTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text(text = packageName, color = CyberTextSecondary, fontSize = 11.sp)
+                        // 448: global mode has no single package —
+                        // the subtitle says so instead of blank.
+                        Text(
+                            text = if (packageName.isEmpty()) "مراقبة كل التطبيقات" else packageName,
+                            color = CyberTextSecondary, fontSize = 11.sp
+                        )
                     }
                 },
                 navigationIcon = {
@@ -74,7 +82,11 @@ fun AppLogsScreen(
             )
 
             Text(
-                text = "سجل أعطال التطبيق (${appCrashes.size})",
+                // 448: the global list counts every app's crashes.
+                text = if (packageName.isEmpty())
+                    "سجل أعطال كل التطبيقات (${appCrashes.size})"
+                else
+                    "سجل أعطال التطبيق (${appCrashes.size})",
                 color = CyberTextPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -154,12 +166,15 @@ private fun MonitoringStatusCard(
     scanStatus: ScanStatusTracker.ScanStatus
 ) {
     val lastLogTime by LogActivityTracker.lastLogTime.collectAsState()
-    var currentTime by remember { mutableStateOf(System.currentTimeMillis()) }
+    // 444 (v1.0.10): the liveness clock is monotonic
+    // (elapsedRealtime, like LogActivityTracker) — a wall-clock
+    // jump can no longer freeze the dot green or grey it falsely.
+    var currentTime by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(2000L)
-            currentTime = System.currentTimeMillis()
+            currentTime = android.os.SystemClock.elapsedRealtime()
         }
     }
 

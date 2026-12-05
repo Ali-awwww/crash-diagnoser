@@ -22,6 +22,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.CrashEntity
+import com.example.data.CrashExportEntry
+import com.example.data.CrashMarkdown
+import com.example.data.PreferencesManager
+import com.example.data.SecretRedactor
 import com.example.engine.DiagnosisEngine
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
@@ -151,23 +155,74 @@ fun CrashDetailScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Row {
+                        // 381 + 435 (v1.0.10): ONE redaction entry
+                        // point for every exit — copy, share and
+                        // Markdown share all run through
+                        // SecretRedactor.redactIfEnabled before
+                        // anything leaves the app (the ZIP path and
+                        // the filtered copy/save use the same
+                        // function — B1 fix round). The stored
+                        // rawLog is never modified; only the copy
+                        // that leaves the device is cleaned. The
+                        // Settings toggle turns it off (default ON).
                         TextButton(onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clip = ClipData.newPlainText("Crash Log", crash.rawLog)
+                            val text = SecretRedactor.redactIfEnabled(
+                                crash.rawLog,
+                                PreferencesManager.isExportRedactionEnabled(context)
+                            )
+                            val clip = ClipData.newPlainText("Crash Log", text)
                             clipboard.setPrimaryClip(clip)
                             Toast.makeText(context, "تم نسخ السجل", Toast.LENGTH_SHORT).show()
                         }) {
                             Text("نسخ", color = CyberPrimary)
                         }
                         TextButton(onClick = {
+                            val rawText = CrashMarkdown.crashShareText(
+                                crash.appLabel, diagnosis.reasonAr, crash.rawLog
+                            )
+                            val text = SecretRedactor.redactIfEnabled(
+                                rawText,
+                                PreferencesManager.isExportRedactionEnabled(context)
+                            )
                             val shareIntent = Intent().apply {
                                 action = Intent.ACTION_SEND
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, "تطبيق: ${crash.appLabel}\nالسبب: ${diagnosis.reasonAr}\n\nالسجل:\n${crash.rawLog}")
+                                putExtra(Intent.EXTRA_TEXT, text)
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "مشاركة السجل"))
                         }) {
                             Text("مشاركة", color = CyberPrimary)
+                        }
+                        // 383 (v1.0.10): share as Markdown — app,
+                        // time, Arabic diagnosis, trace, then the
+                        // pre-crash lines. Redacted like every
+                        // other exit (435).
+                        TextButton(onClick = {
+                            val entry = CrashExportEntry(
+                                packageName = crash.packageName,
+                                appLabel = crash.appLabel,
+                                detectedAt = crash.detectedAt,
+                                signal = crash.signal,
+                                exceptionType = crash.exceptionType,
+                                exceptionMessage = crash.exceptionMessage,
+                                diagnosisReason = diagnosis.reasonAr,
+                                repeatCount = crash.repeatCount,
+                                rawLog = crash.rawLog
+                            )
+                            val rawText = CrashMarkdown.buildMarkdown(entry)
+                            val text = SecretRedactor.redactIfEnabled(
+                                rawText,
+                                PreferencesManager.isExportRedactionEnabled(context)
+                            )
+                            val shareIntent = Intent().apply {
+                                action = Intent.ACTION_SEND
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة Markdown"))
+                        }) {
+                            Text("Markdown", color = CyberPrimary)
                         }
                         // 341 (v1.0.9): the 180dp nested-scroll box
                         // below is too small to read a long trace.

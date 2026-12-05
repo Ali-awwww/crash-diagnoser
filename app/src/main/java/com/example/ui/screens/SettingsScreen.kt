@@ -35,6 +35,12 @@ fun SettingsScreen(
     val scrollState = rememberScrollState()
     var showClearDialog by remember { mutableStateOf(false) }
     var notifyCrash by remember { mutableStateOf(PreferencesManager.isNotifyCrashEnabled(context)) }
+    // 381 + 435 (v1.0.10): redact secrets before anything leaves
+    // the app (ZIP export, copy, share) — default ON. The same
+    // toggle governs all three exits; per-category toggles
+    // (email / token / phone / card separately, as LogCat Analyzer
+    // has them) are a v1.0.11 follow-up.
+    var redactSecrets by remember { mutableStateOf(PreferencesManager.isExportRedactionEnabled(context)) }
 
     // O1 (v1.0.7): keyed on the sequence number, not on the message
     // text — two fast taps with the same outcome are two distinct
@@ -84,6 +90,28 @@ fun SettingsScreen(
                         onCheckedChange = {
                             notifyCrash = it
                             PreferencesManager.setNotifyCrashEnabled(context, it)
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = CyberPrimary)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(text = "تنقيح الأسرار عند المشاركة", color = CyberTextPrimary, fontSize = 15.sp)
+                        Text(
+                            text = "يستبدل البريد والتوكنات وكلمات المرور في الروابط وأرقام الهواتف والبطاقات بتسميات قبل التصدير أو النسخ أو المشاركة.",
+                            color = CyberTextSecondary, fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = redactSecrets,
+                        onCheckedChange = {
+                            redactSecrets = it
+                            PreferencesManager.setExportRedactionEnabled(context, it)
                         },
                         colors = SwitchDefaults.colors(checkedThumbColor = CyberPrimary)
                     )
@@ -202,9 +230,12 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = "مشخّص الكراش (Crash Diagnoser)", color = CyberTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(4.dp))
-                // 310 (v1.0.8): the number in parentheses is the BUILD
-                // number (versionCode 9), not a version — the old
-                // "(v7)" read as if 7 were a version.
+                // 310 (v1.0.8): the number in parentheses is the
+                // BUILD number (BuildConfig.VERSION_CODE, read
+                // dynamically — no hardcoded number here), not a
+                // version — the old "(v7)" read as if 7 were a
+                // version. (F6, v1.0.10: the comment used to say
+                // "versionCode 9" while the build was already 10.)
                 Text(text = "الإصدار ${BuildConfig.VERSION_NAME} (البناء ${BuildConfig.VERSION_CODE})", color = CyberTextSecondary, fontSize = 13.sp)
             }
         }
