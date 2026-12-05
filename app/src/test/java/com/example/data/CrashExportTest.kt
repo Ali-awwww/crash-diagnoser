@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.zip.ZipInputStream
 
 /**
@@ -93,5 +94,63 @@ class CrashExportTest {
         assertTrue(text.contains("AAA (com.aaa.app)"))
         assertTrue(text.contains("BBB (com.bbb.app)"))
         assertTrue(text.indexOf("AAA") < text.indexOf("BBB"))
+    }
+
+    // ---- v1.0.10: 381 — redaction before the ZIP is built ----
+
+    @Test
+    fun `381 zip is redacted by default`() {
+        val secret = entry("x").copy(
+            rawLog = "FATAL EXCEPTION: main\n" +
+                "GET https://api.example.com/?token=SECRET_TOKEN_123\n" +
+                "contact ali@example.com"
+        )
+        val entries = readZip(CrashExport.buildExportZip(listOf(secret), device))
+        assertEquals(setOf("device-info.txt", "crashes.txt"), entries.keys)
+        val text = entries.getValue("crashes.txt")
+        assertTrue(text.contains("token=<redacted-token>"))
+        assertTrue(text.contains("<redacted-email>"))
+        assertFalse(text.contains("SECRET_TOKEN_123"))
+        assertFalse(text.contains("ali@example.com"))
+    }
+
+    @Test
+    fun `381 toggle off shares the raw log`() {
+        val secret = entry("x").copy(
+            rawLog = "GET https://api.example.com/?token=SECRET_TOKEN_123"
+        )
+        val text = readZip(
+            CrashExport.buildExportZip(listOf(secret), device, redact = false)
+        ).getValue("crashes.txt")
+        assertTrue(text.contains("token=SECRET_TOKEN_123"))
+        assertFalse(text.contains("<redacted-token>"))
+    }
+
+    // ---- v1.0.10: 446 — old exports are pruned ----
+
+    @Test
+    fun `446 pruneOldExports keeps the three newest and deletes the rest`() {
+        val dir = File(
+            System.getProperty("java.io.tmpdir"),
+            "crash-diagnoser-prune-${System.nanoTime()}"
+        )
+        dir.mkdirs()
+        try {
+            for (i in 1..5) {
+                val f = File(dir, "crash-diagnoser-export-$i.zip")
+                f.writeText("zip $i")
+                f.setLastModified(1_700_000_000_000L + i * 1000)
+            }
+            File(dir, "other-file.zip").writeText("keep me")
+            assertEquals(2, CrashExport.pruneOldExports(dir))
+            assertFalse(File(dir, "crash-diagnoser-export-1.zip").exists())
+            assertFalse(File(dir, "crash-diagnoser-export-2.zip").exists())
+            assertTrue(File(dir, "crash-diagnoser-export-3.zip").exists())
+            assertTrue(File(dir, "crash-diagnoser-export-5.zip").exists())
+            assertTrue(File(dir, "other-file.zip").exists())
+        } finally {
+            dir.listFiles()?.forEach { it.delete() }
+            dir.delete()
+        }
     }
 }

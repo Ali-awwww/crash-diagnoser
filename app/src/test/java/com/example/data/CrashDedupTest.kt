@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * Plain-JUnit tests for [CrashDedup] — the pure decision logic behind
  * items 303 (5-minute dedup window) and 304 (repeat notification).
- * The Room lookup itself ([CrashDao.findRecentSimilar]) runs only in
+ * The Room lookup itself ([CrashDao.findRecentByPackageAndType]) runs only in
  * CI / on device; what is pinned here is the window arithmetic and
  * the repeat texts the service uses, so a future window change fails
  * loudly instead of silently re-introducing duplicate rows.
@@ -59,6 +59,24 @@ class CrashDedupTest {
         // original evidence stays.
         assertEquals("same length 1", CrashDedup.keepRawLog("same length 1", "same length 2"))
         assertEquals("", CrashDedup.keepRawLog("", ""))
+    }
+
+    // ---- v1.0.10: Q2 — trailing whitespace alone must not win ----
+
+    @Test
+    fun `keepRawLog ignores trailing whitespace when comparing`() {
+        // "AAA " (4 chars) vs "AAA" (3) — the old length comparison
+        // let the padded re-read win; after trimEnd() it is a tie,
+        // so the first (original) stays.
+        assertEquals("AAA", CrashDedup.keepRawLog("AAA", "AAA "))
+        assertEquals("AAA ", CrashDedup.keepRawLog("AAA ", "AAA"))
+    }
+
+    @Test
+    fun `keepRawLog still keeps the genuinely longer log`() {
+        // Trailing whitespace is ignored, but real content still wins.
+        assertEquals("AAAA", CrashDedup.keepRawLog("AAA ", "AAAA"))
+        assertEquals("AAAA ", CrashDedup.keepRawLog("AAAA ", "AAA"))
     }
 
     @Test
