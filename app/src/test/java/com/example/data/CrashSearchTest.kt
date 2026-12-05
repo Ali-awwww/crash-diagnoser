@@ -51,4 +51,24 @@ class CrashSearchTest {
     fun `no match returns empty`() {
         assertTrue(CrashSearch.filter(items, "zzz-no-such-crash").isEmpty())
     }
+
+    // ---- v1.0.10: 447 — search also covers the raw log ----
+
+    @Test
+    fun `447 query matches a class that only appears in the rawLog`() {
+        val withLog = listOf(
+            CrashSearchItem(
+                "com.example.app", "واتساب", "java.lang.NullPointerException", "nothing here",
+                "FATAL EXCEPTION: main\nat com.hidden.DeepClass.crash(DeepClass.java:7)"
+            ),
+            CrashSearchItem(
+                "com.other.tool", "أداة", "java.lang.IllegalStateException", "cannot open file",
+                "some other log"
+            )
+        )
+        assertEquals(listOf(withLog[0]), CrashSearch.filter(withLog, "DeepClass"))
+        assertEquals(listOf(withLog[0]), CrashSearch.filter(withLog, "deepclass"))
+        // And a rawLog-only word does not match the other item.
+        assertTrue(CrashSearch.filter(withLog, "DeepClass").size == 1)
+    }
 }

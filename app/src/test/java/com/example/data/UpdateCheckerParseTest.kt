@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class UpdateCheckerParseTest {
 
-    private val current = "1.0.9"
+    private val current = "1.0.10"
 
     private fun body(vararg apps: String): String =
         """{"apps":[${apps.joinToString(",")}]}"""
@@ -38,34 +38,34 @@ class UpdateCheckerParseTest {
     @Test
     fun `newer tag is UpdateAvailable with clean version`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "v1.0.10")), current
+            body(app("crash-diagnoser", "v1.0.11")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.10", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.11", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
     fun `tag without v prefix is accepted`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "1.0.10")), current
+            body(app("crash-diagnoser", "1.0.11")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.10", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.11", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
     fun `uppercase V prefix is accepted`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "V1.0.10")), current
+            body(app("crash-diagnoser", "V1.0.11")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.10", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.11", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
     fun `repo match is case-insensitive`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("Crash-Diagnoser", "v1.0.10")), current
+            body(app("Crash-Diagnoser", "v1.0.11")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
     }
@@ -74,7 +74,7 @@ class UpdateCheckerParseTest {
     fun `same version is UpToDate`() {
         assertEquals(
             UpdateCheckResult.UpToDate,
-            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.9")), current)
+            UpdateChecker.parseUpdateResult(body(app("crash-diagnoser", "v1.0.10")), current)
         )
     }
 
@@ -89,11 +89,11 @@ class UpdateCheckerParseTest {
     @Test
     fun `other apps in the array are skipped`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("phone-agent", "v9.9.9"), app("crash-diagnoser", "v1.0.10")),
+            body(app("phone-agent", "v9.9.9"), app("crash-diagnoser", "v1.0.11")),
             current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
-        assertEquals("1.0.10", (result as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("1.0.11", (result as UpdateCheckResult.UpdateAvailable).info.version)
     }
 
     @Test
@@ -140,7 +140,7 @@ class UpdateCheckerParseTest {
 
     @Test
     fun `double v prefix tag is Failed`() {
-        // "vv1.0.9" strips one prefix only, leaving "v1.0.10", whose
+        // "vv1.0.9" strips one prefix only, leaving "v1.0.9", whose
         // first segment coerces to 0 — wrongly UpToDate before the guard.
         assertEquals(
             UpdateCheckResult.Failed,
@@ -269,12 +269,12 @@ class UpdateCheckerParseTest {
     @Test
     fun `newer tag carries the real body and apk url`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(appFull("crash-diagnoser", "v1.0.10", "ما الجديد الحقيقي", "https://example.com/app.apk")),
+            body(appFull("crash-diagnoser", "v1.0.11", "ما الجديد الحقيقي", "https://example.com/app.apk")),
             current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
         val info = (result as UpdateCheckResult.UpdateAvailable).info
-        assertEquals("1.0.10", info.version)
+        assertEquals("1.0.11", info.version)
         assertEquals("ما الجديد الحقيقي", info.whatsNew)
         assertEquals("https://example.com/app.apk", info.downloadUrl)
     }
@@ -282,7 +282,7 @@ class UpdateCheckerParseTest {
     @Test
     fun `missing body and apk url fall back to the fixed texts`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(app("crash-diagnoser", "v1.0.10")), current
+            body(app("crash-diagnoser", "v1.0.11")), current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
         val info = (result as UpdateCheckResult.UpdateAvailable).info
@@ -293,7 +293,7 @@ class UpdateCheckerParseTest {
     @Test
     fun `blank body falls back but a real apk url is kept`() {
         val result = UpdateChecker.parseUpdateResult(
-            body(appFull("crash-diagnoser", "v1.0.10", "", "https://example.com/app.apk")),
+            body(appFull("crash-diagnoser", "v1.0.11", "", "https://example.com/app.apk")),
             current
         )
         assertTrue(result is UpdateCheckResult.UpdateAvailable)

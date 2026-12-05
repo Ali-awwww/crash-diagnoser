@@ -99,4 +99,97 @@ class CrashSignatureTest {
             )
         )
     }
+
+    // ---- v1.0.10: F1 — line numbers are stripped from the signature ----
+
+    @Test
+    fun `F1 same crash one line apart is one signature`() {
+        // The defect F1 fixes: Main.java:10 vs :11 (one-line shift
+        // after an app update) used to split one crash into two rows.
+        val a = trace("com.example.app.Main.onCreate(Main.java:10)", "com.example.app.Helper.doIt(Helper.java:3)")
+        val b = trace("com.example.app.Main.onCreate(Main.java:11)", "com.example.app.Helper.doIt(Helper.java:3)")
+        assertEquals(
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", a),
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", b)
+        )
+        assertTrue(
+            CrashSignature.isSameCrash(
+                "com.example.app", "java.lang.NullPointerException", a,
+                "com.example.app", "java.lang.NullPointerException", b
+            )
+        )
+    }
+
+    @Test
+    fun `F1 signature shape has no line numbers`() {
+        val raw = trace("com.example.app.Main.onCreate(Main.java:10)", "com.example.app.Helper.doIt(Helper.java:3)")
+        assertEquals(
+            "com.example.app|java.lang.NullPointerException|" +
+                "com.example.app.Main.onCreate(Main.java);" +
+                "com.example.app.Helper.doIt(Helper.java)",
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", raw)
+        )
+    }
+
+    @Test
+    fun `F1 frame without a line number equals the same frame with one`() {
+        val withNumber = trace("com.example.app.Main.onCreate(Main.java:10)")
+        val withoutNumber = trace("com.example.app.Main.onCreate(Main.java)")
+        assertEquals(
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", withNumber),
+            CrashSignature.signature("com.example.app", "java.lang.NullPointerException", withoutNumber)
+        )
+    }
+
+    @Test
+    fun `F1 native frame is left untouched`() {
+        val raw = trace("com.example.app.Main.run(Native Method)")
+        assertTrue(
+            CrashSignature.signature("com.example.app", "java.lang.RuntimeException", raw)
+                .contains("com.example.app.Main.run(Native Method)")
+        )
+    }
+
+    @Test
+    fun `F1 malformed frame does not crash and groups deterministically`() {
+        val raw = trace("(weird")
+        val first = CrashSignature.signature("com.example.app", "java.lang.RuntimeException", raw)
+        val second = CrashSignature.signature("com.example.app", "java.lang.RuntimeException", raw)
+        assertEquals(first, second)
+        assertTrue(first.startsWith("com.example.app|java.lang.RuntimeException|"))
+    }
+
+    // ---- v1.0.10: 439 — unknown-package rows carry a trace hash ----
+
+    @Test
+    fun `439 different unknown traces have different signatures`() {
+        // The real 439 case: two apps crash in the SAME shared
+        // library, so their first two frames are identical — only
+        // the hash of the FULL trace can tell them apart.
+        val sharedHead = trace("com.shared.Lib.crash(Lib.java:10)", "com.shared.Lib.helper(Lib.java:2)")
+        val tail = "\n12-03 10:00:00.000  1234  1234 E AndroidRuntime:   at com.different.Tail.run(Tail.java:9)"
+        val a = sharedHead
+        val b = sharedHead + tail
+        val sigA = CrashSignature.signature("unknown.app", "java.lang.RuntimeException", a)
+        val sigB = CrashSignature.signature("unknown.app", "java.lang.RuntimeException", b)
+        assertFalse(sigA == sigB)
+        assertTrue(sigA.contains("|h"))
+        assertTrue(sigB.contains("|h"))
+    }
+
+    @Test
+    fun `439 same unknown trace twice is one signature`() {
+        val raw = trace("com.shared.Lib.crash(Lib.java:10)")
+        assertEquals(
+            CrashSignature.signature("unknown.app", "java.lang.RuntimeException", raw),
+            CrashSignature.signature("unknown.app", "java.lang.RuntimeException", raw)
+        )
+    }
+
+    @Test
+    fun `439 known package has no hash suffix`() {
+        val raw = trace("com.example.app.Main.onCreate(Main.java:10)")
+        val sig = CrashSignature.signature("com.example.app", "java.lang.NullPointerException", raw)
+        assertFalse(sig.contains("|h"))
+    }
 }
