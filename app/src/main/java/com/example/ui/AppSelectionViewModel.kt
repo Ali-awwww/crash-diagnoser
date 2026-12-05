@@ -41,6 +41,12 @@ class AppSelectionViewModel(application: Application) : AndroidViewModel(applica
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    // 442 (v1.0.10): the load error, or null when the load worked
+    // (or has not run yet). Shown on the screen with a retry
+    // button — before this a failure left the spinner forever.
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -53,24 +59,40 @@ class AppSelectionViewModel(application: Application) : AndroidViewModel(applica
         if (loaded) return
         loaded = true
         viewModelScope.launch {
-            val pm = getApplication<Application>().packageManager
-            val installed = withContext(Dispatchers.IO) {
-                pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            _isLoading.value = true
+            _loadError.value = null
+            try {
+                val pm = getApplication<Application>().packageManager
+                val installed = withContext(Dispatchers.IO) {
+                    pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                }
+                _allInstalledPackages.value = installed.map { it.packageName }.toSet()
+                val list = withContext(Dispatchers.IO) {
+                    installed
+                        .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+                        .map { ai ->
+                            AppInfoItem(
+                                appName = pm.getApplicationLabel(ai).toString(),
+                                packageName = ai.packageName,
+                                icon = try { pm.getApplicationIcon(ai) } catch (e: Exception) { null }
+                            )
+                        }.sortedBy { it.appName }
+                }
+                _appsList.value = list
+                _loadError.value = null
+            } catch (e: Exception) {
+                // 442 (v1.0.10): a load failure used to leave the
+                // spinner forever — `loaded` was set before the
+                // launch, so every later loadApps() returned early
+                // and the screen never recovered without killing
+                // the process. Now the spinner stops, the screen
+                // shows the error with a retry button, and `loaded`
+                // is reset so the retry actually runs.
+                _loadError.value = "تعذّر تحميل قائمة التطبيقات — تحقق من الأذونات وحاول مجدداً"
+                loaded = false
+            } finally {
+                _isLoading.value = false
             }
-            _allInstalledPackages.value = installed.map { it.packageName }.toSet()
-            val list = withContext(Dispatchers.IO) {
-                installed
-                    .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-                    .map { ai ->
-                        AppInfoItem(
-                            appName = pm.getApplicationLabel(ai).toString(),
-                            packageName = ai.packageName,
-                            icon = try { pm.getApplicationIcon(ai) } catch (e: Exception) { null }
-                        )
-                    }.sortedBy { it.appName }
-            }
-            _appsList.value = list
-            _isLoading.value = false
         }
     }
 

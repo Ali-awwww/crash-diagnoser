@@ -102,6 +102,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // second tap while a scan is running is ignored. Without
     // Shizuku the scan cannot run at all, so it reports Failed
     // immediately instead of silently doing nothing.
+    // 436 (v1.0.10) — ADAPTIVE WAIT (the safe part): the 4 s wait
+    // is still a fixed guess — there is NO scan-done signal in
+    // the AIDL (see the note at the end of this function) — so a
+    // slow first bind (pendingScan) or a busy 5-minute log can
+    // still be flushing when the count runs, and "no crashes"
+    // would be reported while the scan is still working. Now: if
+    // the first count is 0, wait 2 s more and count AGAIN before
+    // reporting — the service's 2-second sweep flushes anything
+    // the parser still holds in that window, so a late batch gets
+    // counted. A non-zero first count reports at once (no extra
+    // wait when the scan already found something). The real fix —
+    // a oneway onScanFinished in the AIDL, counted per scan token
+    // — is parked: it touches both sides of the Shizuku binder
+    // and cannot be verified without a device.
     fun scanLast5Mins(context: Context) {
         if (ScanStatusTracker.status.value is ScanStatusTracker.ScanStatus.Scanning) return
         viewModelScope.launch {
@@ -113,9 +127,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ScanStatusTracker.reportScanning()
             MonitorService.scanLast5Mins(context)
             delay(4000L)
-            val found = ScanStatusTracker.countRecordedSince(
+            var found = ScanStatusTracker.countRecordedSince(
                 allCrashes.first().map { it.detectedAt }, scanStartedAt
             )
+            // 436: never report "no crashes" on a first count of 0
+            // while the scan may still be flushing — recount once
+            // after a further 2 s before concluding nothing.
+            if (found == 0) {
+                delay(2000L)
+                found = ScanStatusTracker.countRecordedSince(
+                    allCrashes.first().map { it.detectedAt }, scanStartedAt
+                )
+            }
             ScanStatusTracker.reportFinished(found)
         }
     }
@@ -245,12 +268,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val zipBytes = withContext(Dispatchers.IO) {
-                    CrashExport.buildExportZip(entries, deviceInfo)
+                    // 381 (v1.0.10): the redaction toggle governs
+                    // every exit (435) — the ZIP is built redacted
+                    // by default; the toggle lives in Settings.
+                    CrashExport.buildExportZip(
+                        entries, deviceInfo,
+                        PreferencesManager.isExportRedactionEnabled(context)
+                    )
                 }
                 val file = withContext(Dispatchers.IO) {
-                    File(context.cacheDir, "crash-diagnoser-export-${System.currentTimeMillis()}.zip").apply {
+                    val newFile = File(context.cacheDir, "crash-diagnoser-export-${System.currentTimeMillis()}.zip").apply {
                         writeBytes(zipBytes)
                     }
+                    // 446 (v1.0.10): old exports never deleted —
+                    // prune everything but the 3 newest (the file
+                    // just written is the newest, so the file being
+                    // shared is never the one deleted).
+                    CrashExport.pruneOldExports(context.cacheDir)
+                    newFile
                 }
                 val uri = FileProvider.getUriForFile(
                     context, "${context.packageName}.fileprovider", file
