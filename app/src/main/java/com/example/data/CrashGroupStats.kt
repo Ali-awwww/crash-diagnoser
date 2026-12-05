@@ -22,6 +22,15 @@ package com.example.data
  * [record]): times older than 7 days are dropped, at most 200 times
  * per signature are kept, at most 100 signatures are kept (the
  * ones whose latest occurrence is oldest are dropped first).
+ * N4 (v1.0.11): a line whose times have ALL aged out is RETAINED
+ * with empty times (`sig|11|`), so `firstBuild` survives a
+ * silence of 7+ days — dropping the line used to re-open the
+ * crash with `firstBuild` = current build and a false «جديد»
+ * badge. Empty-times lines sort last and are pruned first by
+ * the 100-signature cap, so the retention is bounded, not a
+ * leak. Migration honesty: lines ALREADY pruned on disk by
+ * v1.0.10 cannot be recovered — only crashes recorded after
+ * v1.0.11 retain `firstBuild` across a silence.
  * Signatures DO contain `|` (they are `package|type|frame;frame`),
  * so a line is split from the RIGHT — the last two `|`-separated
  * fields are firstBuild and times, everything before them is the
@@ -76,7 +85,11 @@ object CrashGroupStats {
                 .mapNotNull { it.trim().toLongOrNull() }
                 .filter { it > 0 }
                 .sortedDescending()
-            if (times.isEmpty()) continue
+            // N4 (v1.0.11): an empty times field parses to an
+            // empty list instead of skipping the line — the
+            // retained `sig|11|` line round-trips. A line is
+            // still corrupt (skipped) when the pipes are missing
+            // or the build is not a number.
             out.add(Occurrence(line.substring(0, secondLastPipe), build, times))
         }
         return out
@@ -102,7 +115,10 @@ object CrashGroupStats {
         val cutoff = now - KEEP_WINDOW_MS
         val updated = existing.mapNotNull { occ ->
             val times = occ.times.filter { it >= cutoff }.take(MAX_TIMES_PER_SIGNATURE)
-            if (times.isEmpty()) null else occ.copy(times = times)
+            // N4 (v1.0.11): keep the line with empty times
+            // instead of dropping it — the `firstBuild` on it
+            // is what the «جديد» badge reads after a silence.
+            occ.copy(times = times)
         }.toMutableList()
         val index = updated.indexOfFirst { it.signature == signature }
         if (index < 0) {

@@ -107,14 +107,19 @@ object CrashExport {
      * deleted. Pure java.io.File work, so it is unit-testable on
      * the plain JVM; the ViewModel calls it right after writing a
      * new export (the file being shared is the newest, so it is
-     * never the one deleted). */
+     * never the one deleted).
+     * N5 (v1.0.11): generalised with an [extension] parameter
+     * (default `.zip`, so the existing call compiles unchanged)
+     * so the same policy covers the filtered Markdown files —
+     * see [pruneOldFilteredMarkdown]. */
     fun pruneOldExports(
         dir: File,
         prefix: String = "crash-diagnoser-export-",
-        keepNewest: Int = 3
+        keepNewest: Int = 3,
+        extension: String = ".zip"
     ): Int {
         val files = dir.listFiles { f ->
-            f.isFile && f.name.startsWith(prefix) && f.name.endsWith(".zip")
+            f.isFile && f.name.startsWith(prefix) && f.name.endsWith(extension)
         }?.sortedByDescending { it.lastModified() } ?: return 0
         var deleted = 0
         for (file in files.drop(keepNewest)) {
@@ -122,6 +127,20 @@ object CrashExport {
         }
         return deleted
     }
+
+    /** N5 (v1.0.11): delete old filtered Markdown files in [dir],
+     * keeping the [keepNewest] most recently modified — every
+     * filtered save writes a new
+     * `crash-diagnoser-filtered-<millis>.md` and nothing ever
+     * deleted the old ones (same class as 446, which pruned only
+     * ZIPs). Same keep-newest-3 policy as the ZIPs: one visible
+     * policy, not two numbers to remember. `CrashesScreen`
+     * calls it right after writing a new filtered file (the file
+     * just written is the newest, so it is never the one
+     * deleted). The extension filter matters: a `.zip` file
+     * carrying the filtered prefix is untouched. */
+    fun pruneOldFilteredMarkdown(dir: File, keepNewest: Int = 3): Int =
+        pruneOldExports(dir, prefix = "crash-diagnoser-filtered-", keepNewest = keepNewest, extension = ".md")
 
     /** Builds the export ZIP in memory. The caller writes the bytes
      * wherever the share mechanism needs them (cache dir). */

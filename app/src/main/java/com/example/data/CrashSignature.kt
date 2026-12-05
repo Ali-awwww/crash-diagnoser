@@ -46,13 +46,26 @@ package com.example.data
  * 439 (v1.0.10): rows with NO package (`unknown.app` /
  * `unknown.native.app` — the scan started mid-trace, or the
  * tombstone header never arrived) get the FNV-1a hash of their
- * full stripped trace appended to the signature. Without it, two
- * different apps' unknown crashes with the same first two frames
+ * trace appended to the signature. Without it, two different
+ * apps' unknown crashes with the same first two frames
  * (a shared library — common) merged into one `unknown.app` row
  * in global mode. A re-read of the SAME unknown crash still
  * merges: the hash is over the line-number-stripped trace, so a
  * one-line shift does not split it either. Known-package rows are
  * untouched (no hash suffix).
+ * N1 (v1.0.11): the 439 hash used to run over the FULL stored
+ * lines, so the threadtime date/time/PID/TID prefix survived
+ * and the same unknown crash at a different time hashed
+ * differently — the exact defect 439 was built to prevent,
+ * reintroduced one layer down. The hash input is now MESSAGE
+ * PARTS ONLY: the exception type + ALL `at ` frames (not just
+ * the first two — the base already uses those, so hashing only
+ * them would add nothing over the base) + `Caused by:` chain
+ * lines. A native crash with no `at ` frames hashes over the
+ * type alone — same-type native crashes merge, the honest
+ * pre-439 fallback. A message line carrying variable data
+ * (an address, a timestamp inside the message) would
+ * over-split — accepted, and narrower than before.
  */
 object CrashSignature {
     /** The signature of one parsed crash, from its stored fields. */
@@ -67,12 +80,29 @@ object CrashSignature {
             .take(2)
             .joinToString(";")
         val base = "$packageName|$exceptionType|$frames"
-        // 439 (v1.0.10): unknown-package rows carry the hash of
-        // their whole stripped trace, so different apps' unknown
-        // crashes cannot merge on frames alone.
+        // 439 (v1.0.10) + N1 (v1.0.11): unknown-package rows carry
+        // the hash of their trace — but over MESSAGE PARTS ONLY
+        // (exception type + all frames + `Caused by:` lines), so
+        // the threadtime date/time/PID/TID prefix can never
+        // split one crash into two rows. `extractFrame` already
+        // strips line numbers, so the `:10` vs `:11` property
+        // is preserved.
         return if (isUnknownPackage(packageName)) {
-            val strippedTrace = traceLines.joinToString("\n") { stripLineNumbers(it) }
-            "$base|h${fnv1aHex(strippedTrace)}"
+            val hashInput = buildString {
+                append(exceptionType)
+                for (line in traceLines) {
+                    // extractFrame returns the stripped
+                    // message-part frame, or null.
+                    extractFrame(line)?.let { append('\n'); append(it) }
+                        // Keep "Caused by:" chain lines (message
+                        // part only) so chained exceptions still
+                        // discriminate; drop every other
+                        // non-frame line.
+                        ?: threadtimeMessage(line.trim())?.takeIf { it.startsWith("Caused by:") }
+                            ?.let { append('\n'); append(it) }
+                }
+            }
+            "$base|h${fnv1aHex(hashInput)}"
         } else {
             base
         }

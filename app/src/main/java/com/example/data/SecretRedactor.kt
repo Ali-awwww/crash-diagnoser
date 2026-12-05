@@ -11,19 +11,39 @@ package com.example.data
  *
  * Pattern set (applied in this order — the most specific first, so
  * a card number inside a URL is labelled a card, not a phone):
+ * 0. URL userinfo (`://user:password@host`) → `<redacted-userinfo>`
+ *    — runs FIRST, before email: the email step used to match
+ *    `password@host.com` inside a userinfo URL and mangle it into
+ *    `https://user:<redacted-email>`, leaking the username and
+ *    corrupting the URL (N2, v1.0.11). A bare `://user@host` (no
+ *    password, no `:`) is not touched here — the email step still
+ *    handles it as an email, as before.
  * 1. Email addresses → `<redacted-email>`.
  * 2. Secret values in URLs: query/form params named token, key,
  *    password, passwd, secret, auth, api_key, apikey, access_token,
  *    auth_token, session, sessionid — the NAME is kept (so the
  *    developer still sees which param it was), only the value is
- *    replaced → `<redacted-token>`.
+ *    replaced → `<redacted-token>`. The delimiter is `[?&#]` (N2,
+ *    v1.0.11): `#token=` in a fragment is a secret param too.
  * 3. `Authorization: Bearer|Basic <value>` header values →
  *    `<redacted-token>`.
  * 4. Secret assignments (`token=...`, `session=...`, `auth=...`,
  *    `key=...`, `api_key: "..."`, `password = '...'`) — the name
  *    list matches step 2 (R4b fix round: the old list covered only
  *    5 names, so bare `session`/`auth`/`key` assignments leaked) —
- *    value replaced, name kept → `<redacted-token>`.
+ *    value replaced, name kept → `<redacted-token>`. QA-N1
+ *    (v1.0.11): explicit `session[_-]?id`, `secret[_-]?key` and
+ *    `authorization` forms — the first two leaked outright
+ *    (`session` followed by `_`, `auth` followed by `o`), and
+ *    `secret_key=` redacted only incidentally via substring
+ *    `key`. QA-N2 (v1.0.11): a `(?<![A-Za-z0-9])` lookbehind
+ *    before the name blocks glued-letter matches (`monkey=`,
+ *    `donkey=`) while still allowing a name preceded by `_` or
+ *    `-` (`my_auth_token=`, `x-api-key=`) — `\b` would NOT
+ *    allow those (`_` is a word character). R16 (v1.0.11): the
+ *    value may not END in `.` (a trailing sentence period used
+ *    to be eaten) but `.` is NOT excluded outright — a JWT-style
+ *    value redacts in full.
  * 5. Card-like numbers: 15–19 consecutive digits, or 4 groups of 4
  *    digits separated by `-`/space → `<redacted-card>`. The plain
  *    form starts at 15 digits on purpose: a 13-digit run in a log
@@ -45,9 +65,20 @@ package com.example.data
  */
 object SecretRedactor {
 
+    // N2 (v1.0.11): userinfo credentials in a URL — both the
+    // username and the password are hidden (the username is
+    // credential material too). The greedy `[^/\s]*` tail eats up
+    // to the LAST `@` before the next `/`, so a password
+    // containing `@` is still fully eaten; `/` ends userinfo, so
+    // the tail cannot reach into the path or query. Runs FIRST
+    // in redact(), before EMAIL (see the KDoc step 0).
+    private val URL_USERINFO = Regex(
+        "://[^/\\s:@]+:[^/\\s]*@",
+        RegexOption.IGNORE_CASE
+    )
     private val EMAIL = Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}")
     private val URL_SECRET_PARAM = Regex(
-        "([?&](?:token|key|password|passwd|secret|auth|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token|session|sessionid)[^=]*=)[^&\\s\"']*",
+        "([?&#](?:token|key|password|passwd|secret|auth|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token|session|sessionid)[^=]*=)[^&\\s\"']*",
         RegexOption.IGNORE_CASE
     )
     private val AUTH_HEADER = Regex(
@@ -66,8 +97,28 @@ object SecretRedactor {
     // longer names come FIRST: "auth_token" must match whole
     // (not as bare "token" leaving an "auth_" prefix), "sessionid"
     // before "session", "api_key" before "key".
+    // QA-N1 + QA-N2 + R16 (v1.0.11) — one regex literal, three
+    // changes that must land together (see the KDoc step 4):
+    // - QA-N1: explicit `session[_-]?id`, `secret[_-]?key` and
+    //   `authorization` forms, longest first; bare `session` /
+    //   `secret` / `auth` are KEPT — dropping bare `session`
+    //   would re-break the R4b repro (`session=`).
+    // - QA-N2: `(?<![A-Za-z0-9])` before the name — NOT `\b`
+    //   (see the KDoc: `\b` breaks `my_auth_token=` /
+    //   `x-api-key=` because `_` is a word character).
+    // - R16: the value class is two-part, `[^...]*[^... .]` —
+    //   a value cannot END in `.`, but interior dots still
+    //   redact in full (JWTs). Do NOT exclude `.` outright.
+    // - Header guard: the `(?!(?:Bearer|Basic)\s)` lookahead
+    //   after the name keeps `Authorization: Bearer <value>` for
+    //   the AUTH_HEADER step (which preserves the scheme word).
+    //   Without it, the new `authorization` alternative would
+    //   match the header as an assignment and eat `Bearer` —
+    //   caught by the old header test on the first GREEN run.
+    //   A value merely STARTING with Bearer/Basic (`BearerToken`)
+    //   still redacts — only the scheme word + space is exempt.
     private val SECRET_ASSIGNMENT = Regex(
-        "((?:access[_\\-]?token|auth[_\\-]?token|sessionid|session|api[_\\-]?key|token|key|password|passwd|secret|auth)\\s*[:=]\\s*[\"']?)[^\"'\\s,}&<>;]+",
+        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
         RegexOption.IGNORE_CASE
     )
     private val CARD_GROUPED = Regex("\\b\\d{4}[- ]\\d{4}[- ]\\d{4}[- ]\\d{4}\\b")
@@ -79,6 +130,7 @@ object SecretRedactor {
      * unchanged when it contains none. */
     fun redact(text: String): String {
         var out = text
+        out = URL_USERINFO.replace(out, "://<redacted-userinfo>@")
         out = EMAIL.replace(out, "<redacted-email>")
         out = URL_SECRET_PARAM.replace(out, "$1<redacted-token>")
         out = AUTH_HEADER.replace(out, "$1<redacted-token>")
