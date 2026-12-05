@@ -291,6 +291,38 @@ class DiagnosisEngineTest {
         assertEquals(32, result.key)
     }
 
+    // ---- v1.0.11: N3 — key 32 fires on StrictMode only ----
+
+    @Test
+    fun `N3 constraint violation exception is not key 32`() {
+        // The defect N3 fixes: key 32 fired on ANY type
+        // containing "violation", so javax.validation's
+        // ConstraintViolationException was misdiagnosed as a
+        // StrictMode violation. It contains neither
+        // "strictmode" nor "runtimeexception", so it falls to
+        // the unknown-cause branch (key 18) — NOT key 13,
+        // which needs the literal "runtimeexception" in the
+        // type name. The point pinned here is: not 32.
+        val result = DiagnosisEngine.diagnose(
+            "javax.validation.ConstraintViolationException",
+            "validation failed", "FATAL_EXC"
+        )
+        assertEquals(18, result.key)
+    }
+
+    @Test
+    fun `N3 strictmode instance count violation is key 32`() {
+        // A true positive of a third StrictMode shape: every
+        // android.os.strictmode.*Violation contains "strictmode"
+        // in its package, so dropping the `violation` clause
+        // loses no true positive.
+        val result = DiagnosisEngine.diagnose(
+            "android.os.strictmode.InstanceCountViolation", "", "FATAL_EXC"
+        )
+        assertEquals(32, result.key)
+        assertTrue(result.reasonAr.contains("StrictMode"))
+    }
+
     @Test
     fun `new 384 and 390 keys do not collide`() {
         val keys = listOf(
