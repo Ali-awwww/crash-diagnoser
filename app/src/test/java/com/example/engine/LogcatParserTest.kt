@@ -762,4 +762,91 @@ class LogcatParserTest {
         assertNull(parser.flush())
     }
 
+    // ---- v1.0.10: 383 — pre-crash lines ----
+
+    @Test
+    fun `383 pre-crash lines are captured on a fatal block`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 I App: before one"))
+        assertNull(parser.feedLine("12-03 10:00:01.000  1234  1234 I App: before two"))
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        val crash = parser.flush()
+        assertNotNull(crash)
+        assertEquals(
+            listOf(
+                "12-03 10:00:00.000  1234  1234 I App: before one",
+                "12-03 10:00:01.000  1234  1234 I App: before two"
+            ),
+            crash!!.preCrashLines
+        )
+    }
+
+    @Test
+    fun `383 pre-crash lines are captured on a has-died line`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 I App: before one"))
+        val crash = parser.feedLine(
+            "12-03 10:00:01.000  1234  1234 I ActivityManager: Process com.example.app (pid 5678) has died: fore TOP"
+        )
+        assertNotNull(crash)
+        assertEquals("HAS_DIED", crash!!.signal)
+        assertEquals(
+            listOf("12-03 10:00:00.000  1234  1234 I App: before one"),
+            crash.preCrashLines
+        )
+    }
+
+    @Test
+    fun `383 reset clears the pre-crash ring buffer`() {
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 I App: stale context"))
+        parser.reset()
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:02.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        val crash = parser.flush()
+        assertNotNull(crash)
+        assertTrue(crash!!.preCrashLines.isEmpty())
+    }
+
+    // ---- v1.0.10: 438 — the native opener respects tags ----
+
+    @Test
+    fun `438 SIGSEGV mention inside a fatal block does not open a native block`() {
+        // The old bare contains("SIGSEGV") fired on ANY line — even
+        // an AndroidRuntime message ABOUT a SIGSEGV handler — and
+        // split one crash into FATAL_EXC + native. Under the tag
+        // discipline (330/331) only a DEBUG/libc line (or a bare
+        // line) may open a native block.
+        val parser = LogcatParser()
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: caught SIGSEGV in handler"))
+        val crash = parser.flush()
+        assertNotNull(crash)
+        assertEquals("FATAL_EXC", crash!!.signal)
+        assertEquals("java.lang.RuntimeException", crash.exceptionType)
+        // No second (native) crash queued behind it.
+        assertNull(parser.flush())
+    }
+
+    // ---- v1.0.10: 444 — the block timeout runs on the injected clock ----
+
+    @Test
+    fun `444 fake clock advances past two seconds flushes without sleeping`() {
+        var fakeNow = 1_000L
+        val parser = LogcatParser(nowMs = { fakeNow })
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: Process: com.example.app, PID: 5678"))
+        assertNull(parser.feedLine("12-03 10:00:00.000  1234  1234 E AndroidRuntime: java.lang.RuntimeException: boom"))
+        assertNull(parser.checkTimeout())
+        fakeNow = 1_000L + 2_100L
+        val crash = parser.checkTimeout()
+        assertNotNull(crash)
+        assertEquals("FATAL_EXC", crash!!.signal)
+        assertEquals("java.lang.RuntimeException", crash.exceptionType)
+    }
+
 }

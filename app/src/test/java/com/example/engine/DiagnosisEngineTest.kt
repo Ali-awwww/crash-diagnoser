@@ -144,4 +144,162 @@ class DiagnosisEngineTest {
         assertTrue(result.reasonAr.contains("رفض الاتصال"))
     }
 
+    // ---- v1.0.10: 385 — the remaining D18 keys (27–31) ----
+
+    @Test
+    fun `class cast is key 27`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.ClassCastException", "cannot be cast", "FATAL_EXC"
+        )
+        assertEquals(27, result.key)
+        assertTrue(result.reasonAr.contains("خلط"))
+    }
+
+    @Test
+    fun `number format is key 28`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.NumberFormatException", "For input string", "FATAL_EXC"
+        )
+        assertEquals(28, result.key)
+        assertTrue(result.reasonAr.contains("رقم"))
+    }
+
+    @Test
+    fun `file not found is key 29`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.io.FileNotFoundException", "/sdcard/x.txt: open failed", "FATAL_EXC"
+        )
+        assertEquals(29, result.key)
+        assertTrue(result.reasonAr.contains("ملف"))
+    }
+
+    @Test
+    fun `plain io exception is key 29 too`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.io.IOException", "read failed", "FATAL_EXC"
+        )
+        assertEquals(29, result.key)
+    }
+
+    @Test
+    fun `dead object is key 30`() {
+        val result = DiagnosisEngine.diagnose(
+            "android.os.DeadObjectException", "Transaction failed", "FATAL_EXC"
+        )
+        assertEquals(30, result.key)
+        assertTrue(result.reasonAr.contains("خدمة نظام"))
+    }
+
+    @Test
+    fun `bad token is key 31`() {
+        val result = DiagnosisEngine.diagnose(
+            "android.view.WindowManager\$BadTokenException",
+            "Unable to add window", "FATAL_EXC"
+        )
+        assertEquals(31, result.key)
+        assertTrue(result.reasonAr.contains("نافذة"))
+    }
+
+    @Test
+    fun `new 385 keys do not collide`() {
+        // The 385 keys must be exactly 27–31.
+        val keys = listOf(
+            DiagnosisEngine.diagnose("java.lang.ClassCastException", "", "FATAL_EXC").key,
+            DiagnosisEngine.diagnose("java.lang.NumberFormatException", "", "FATAL_EXC").key,
+            DiagnosisEngine.diagnose("java.io.FileNotFoundException", "", "FATAL_EXC").key,
+            DiagnosisEngine.diagnose("android.os.DeadObjectException", "", "FATAL_EXC").key,
+            DiagnosisEngine.diagnose("android.view.WindowManager\$BadTokenException", "", "FATAL_EXC").key
+        )
+        assertEquals(listOf(27, 28, 29, 30, 31), keys)
+        assertEquals(5, keys.toSet().size)
+    }
+
+    @Test
+    fun `385 keys are not swallowed by the generic branch`() {
+        // A ClassCastException must not fall through to key 13.
+        assertEquals(13, DiagnosisEngine.diagnose("java.lang.RuntimeException", "", "FATAL_EXC").key)
+        assertEquals(27, DiagnosisEngine.diagnose("java.lang.ClassCastException", "", "FATAL_EXC").key)
+    }
+
+    // ---- v1.0.10: 384 — memory pressure (25) and loops/storms (26),
+    // and 390 — StrictMode (32). All three are message/type-pattern
+    // branches; see DiagnosisEngine for the honest scope. ----
+
+    @Test
+    fun `allocation failure message is key 25 not generic`() {
+        // The TYPE is a plain RuntimeException — only the message
+        // carries the memory evidence, and key 25 must catch it
+        // before the generic branch (13).
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.RuntimeException",
+            "Failed to allocate a 123456 byte allocation with 23456 free bytes",
+            "FATAL_EXC"
+        )
+        assertEquals(25, result.key)
+        assertTrue(result.reasonAr.contains("الذاكرة"))
+    }
+
+    @Test
+    fun `gc thrashing message is key 25`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.RuntimeException", "WaitForConcurrentGC blocked for 12000ms", "FATAL_EXC"
+        )
+        assertEquals(25, result.key)
+    }
+
+    @Test
+    fun `out of memory type stays key 2 not 25`() {
+        // Key 25 must not steal a real OutOfMemoryError from key 2:
+        // the type branch comes first in the when.
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.OutOfMemoryError", "Failed to allocate a 123456 byte allocation", "FATAL_EXC"
+        )
+        assertEquals(2, result.key)
+    }
+
+    @Test
+    fun `infinite loop message is key 26`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.RuntimeException", "Infinite loop detected in retry handler", "FATAL_EXC"
+        )
+        assertEquals(26, result.key)
+        assertTrue(result.reasonAr.contains("حلقة"))
+    }
+
+    @Test
+    fun `retry storm message is key 26`() {
+        val result = DiagnosisEngine.diagnose(
+            "java.lang.RuntimeException", "Too many retries — giving up after 50 attempts", "FATAL_EXC"
+        )
+        assertEquals(26, result.key)
+    }
+
+    @Test
+    fun `strictmode disk violation is key 32`() {
+        val result = DiagnosisEngine.diagnose(
+            "android.os.strictmode.DiskReadViolation", "policy violation", "FATAL_EXC"
+        )
+        assertEquals(32, result.key)
+        assertTrue(result.reasonAr.contains("StrictMode"))
+    }
+
+    @Test
+    fun `strictmode network violation is key 32`() {
+        val result = DiagnosisEngine.diagnose(
+            "android.os.strictmode.NetworkViolation", "policy violation", "FATAL_EXC"
+        )
+        assertEquals(32, result.key)
+    }
+
+    @Test
+    fun `new 384 and 390 keys do not collide`() {
+        val keys = listOf(
+            DiagnosisEngine.diagnose("java.lang.RuntimeException", "Failed to allocate", "FATAL_EXC").key,
+            DiagnosisEngine.diagnose("java.lang.RuntimeException", "Infinite loop detected", "FATAL_EXC").key,
+            DiagnosisEngine.diagnose("android.os.strictmode.DiskReadViolation", "", "FATAL_EXC").key
+        )
+        assertEquals(listOf(25, 26, 32), keys)
+        assertEquals(3, keys.toSet().size)
+    }
+
 }
