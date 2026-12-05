@@ -20,6 +20,18 @@ interface CrashDao {
     @Query("UPDATE crashes SET repeatCount = repeatCount + 1, detectedAt = :timestamp, rawLog = :rawLog WHERE id = :id")
     suspend fun incrementRepeat(id: Long, timestamp: Long, rawLog: String)
 
+    // v1.0.10 (deferred `notified` wiring): mark a row as notified
+    // AFTER its crash notification was actually posted. No Room
+    // migration is involved — the `notified` column already exists
+    // in the version-1 schema (CrashEntity.kt:20); this is a plain
+    // UPDATE on it. No reader yet: the obvious consumer (skip the
+    // repeat notification when a row is already notified) would
+    // contradict item 304's recorded decision ("notify on every
+    // crash"), so that consumer needs Ali's decision — the column
+    // is now truthful data waiting for it, not dead data.
+    @Query("UPDATE crashes SET notified = 1 WHERE id = :id")
+    suspend fun markNotified(id: Long)
+
     // 339 (v1.0.9): every recent row of the same package + type,
     // newest first — the service matches on the full signature
     // (package + type + first two `at ` frames), so it must see all

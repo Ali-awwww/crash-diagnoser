@@ -15,6 +15,21 @@ package com.example.data
  * tail of a trace varies with the path taken. The first two frames
  * are the stable core — the crash site — the same choice Crashlytics
  * and Measure.sh make (stack fingerprint, not full-trace equality).
+ *
+ * F1 (v1.0.10) — DECISION: the frame LINE NUMBERS are stripped from
+ * the signature (`com.foo.Bar.onCreate(Bar.java:10)` and
+ * `...:11` are ONE signature: `com.foo.Bar.onCreate(Bar.java)`),
+ * exactly as Crashlytics does. v1.0.9 kept `:NNN` verbatim, which
+ * contradicted this KDoc's own rationale ("line numbers shift
+ * between builds") and split one crash into two rows after any
+ * app update that shifted lines by one — the most common scenario
+ * for Ali (install a new build, the same crash repeats). Only the
+ * SIGNATURE is stripped: the full frames, line numbers included,
+ * stay stored in rawLog and shown in the crash detail. Frames
+ * without line numbers, native frames (`(Native Method)`,
+ * `pc ... /lib/...so`) and malformed frames are left untouched —
+ * there is no `:NNN` to strip, and stripping anything else would
+ * risk merging genuinely different sites.
  * Frames are taken in order from the MESSAGE part of each line: a
  * stored rawLog line is a full threadtime line ("... E
  * AndroidRuntime:   at com.foo.Bar..."), so a frame is a line whose
@@ -22,16 +37,72 @@ package com.example.data
  * judged as-is). A trace with no `at ` lines at all (a bare native
  * crash, a has-died line) groups on package + type alone, which is
  * the honest fallback — there is nothing more specific to group on.
+ * Lines after the pre-crash marker (383, v1.0.10 — the
+ * "--- lines before the crash ---" section appended to rawLog by the
+ * service) are NOT signature frames: they precede the crash, they
+ * are not its trace, and counting them would split one crash by
+ * whatever happened to run before it.
+ *
+ * 439 (v1.0.10): rows with NO package (`unknown.app` /
+ * `unknown.native.app` — the scan started mid-trace, or the
+ * tombstone header never arrived) get the FNV-1a hash of their
+ * full stripped trace appended to the signature. Without it, two
+ * different apps' unknown crashes with the same first two frames
+ * (a shared library — common) merged into one `unknown.app` row
+ * in global mode. A re-read of the SAME unknown crash still
+ * merges: the hash is over the line-number-stripped trace, so a
+ * one-line shift does not split it either. Known-package rows are
+ * untouched (no hash suffix).
  */
 object CrashSignature {
     /** The signature of one parsed crash, from its stored fields. */
     fun signature(packageName: String, exceptionType: String, rawLog: String): String {
-        val frames = rawLog.lineSequence()
+        val traceLines = rawLog.lineSequence()
+            // 383 (v1.0.10): stop at the pre-crash section — lines
+            // before the crash are context, not the crash's trace.
+            .takeWhile { it.trim() != CrashMarkdown.PRE_CRASH_MARKER }
+            .toList()
+        val frames = traceLines.asSequence()
             .mapNotNull { extractFrame(it) }
             .take(2)
             .joinToString(";")
-        return "$packageName|$exceptionType|$frames"
+        val base = "$packageName|$exceptionType|$frames"
+        // 439 (v1.0.10): unknown-package rows carry the hash of
+        // their whole stripped trace, so different apps' unknown
+        // crashes cannot merge on frames alone.
+        return if (isUnknownPackage(packageName)) {
+            val strippedTrace = traceLines.joinToString("\n") { stripLineNumbers(it) }
+            "$base|h${fnv1aHex(strippedTrace)}"
+        } else {
+            base
+        }
     }
+
+    /** True for the parser's open fallbacks (see LogcatParser). */
+    fun isUnknownPackage(packageName: String): Boolean =
+        packageName == "unknown.app" || packageName == "unknown.native.app"
+
+    /** FNV-1a 64-bit, hex — deterministic across JVM runs (unlike
+     * String.hashCode, which is specified, but this is explicit
+     * and collision-resistant enough for a grouping suffix). */
+    fun fnv1aHex(text: String): String {
+        var hash = -3750763034362895579L // offset basis 0xcbf29ce484222325
+        for (ch in text) {
+            hash = hash xor ch.code.toLong()
+            hash *= 1099511628211L // FNV prime 0x100000001b3
+        }
+        return hash.toULong().toString(16).padStart(16, '0')
+    }
+
+    // F1 (v1.0.10): strip the trailing ":NNN" (and ":NNN:NNN" column
+    // form) from a frame's "(File.java:10)" tail, so the same crash
+    // after a one-line shift keeps its signature. Only the very end
+    // of the frame is touched, and only digits after a colon inside
+    // the closing paren — a frame with no line number
+    // ("(Native Method)", "(Bar.java)") is returned unchanged, and
+    // so is a native "pc ..." frame, which carries no "(File:NNN)".
+    fun stripLineNumbers(frame: String): String =
+        frame.replace(Regex("(:\\d+)+\\)$"), ")")
 
     // The `at ...` frame text of one rawLog line, or null when the
     // line is not a stack frame. The message part is used (see the
@@ -39,9 +110,9 @@ object CrashSignature {
     // not part of the frame.
     private fun extractFrame(line: String): String? {
         val trimmed = line.trim()
-        if (trimmed.startsWith("at ")) return trimmed.removePrefix("at ").trim()
+        if (trimmed.startsWith("at ")) return stripLineNumbers(trimmed.removePrefix("at ").trim())
         val message = threadtimeMessage(trimmed) ?: return null
-        return if (message.startsWith("at ")) message.removePrefix("at ").trim() else null
+        return if (message.startsWith("at ")) stripLineNumbers(message.removePrefix("at ").trim()) else null
     }
 
     // The message part of a threadtime line ("MM-DD HH:MM:SS.mmm

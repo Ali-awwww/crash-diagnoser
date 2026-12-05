@@ -63,9 +63,12 @@ object CrashDedup {
      * log is the same crash re-read, usually identical, sometimes
      * longer (a fuller trace). Keeping the longer one keeps the
      * fuller evidence without ever discarding the original for a
-     * shorter re-read. A tie keeps the first (the original). */
+     * shorter re-read. A tie keeps the first (the original).
+     * Q2 (v1.0.10): the comparison is on trimEnd() length, so
+     * trailing whitespace alone ("AAA " vs "AAA") no longer wins —
+     * the returned value is still the ORIGINAL untrimmed log. */
     fun keepRawLog(firstRawLog: String, latestRawLog: String): String =
-        if (latestRawLog.length > firstRawLog.length) latestRawLog else firstRawLog
+        if (latestRawLog.trimEnd().length > firstRawLog.trimEnd().length) latestRawLog else firstRawLog
 
     fun repeatTitle(appLabel: String): String = "تعطّل $appLabel مجدداً"
 
