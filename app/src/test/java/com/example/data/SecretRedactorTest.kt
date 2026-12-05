@@ -319,4 +319,136 @@ class SecretRedactorTest {
             SecretRedactor.redact("token=Z.")
         )
     }
+
+    // ---- v1.0.12: QA-N4 — `authorization=` / `auth=` Bearer leak ----
+
+    @Test
+    fun `QA-N4 authorization equals Bearer assignment is redacted`() {
+        // `authorization=Bearer abc123` leaked: AUTH_HEADER
+        // required a literal `:`, and the assignment step's
+        // header guard vetoed `Bearer ` + space. The header
+        // step now accepts `:` or `=` after the name.
+        assertEquals(
+            "authorization=Bearer <redacted-token>",
+            SecretRedactor.redact("authorization=Bearer abc123")
+        )
+    }
+
+    @Test
+    fun `QA-N4 authorization equals Basic assignment is redacted`() {
+        assertEquals(
+            "Authorization=Basic <redacted-token>",
+            SecretRedactor.redact("Authorization=Basic xyz789")
+        )
+    }
+
+    @Test
+    fun `QA-N4 auth equals Bearer assignment is redacted`() {
+        // Option (a): the header step also claims the short
+        // name `auth` — `auth=Bearer abc123` leaked the same
+        // way as `authorization=Bearer abc123`.
+        assertEquals(
+            "auth=Bearer <redacted-token>",
+            SecretRedactor.redact("auth=Bearer abc123")
+        )
+    }
+
+    @Test
+    fun `QA-N4 BearerToken value is redacted whole by the assignment step`() {
+        // Guard pin: the header step requires the scheme word
+        // PLUS whitespace (`Bearer\s+`), so it must NOT claim
+        // `BearerToken123` — the assignment step redacts the
+        // whole value including the scheme word. The `=` form
+        // must not weaken that `\s+`.
+        assertEquals(
+            "Authorization: <redacted-token>",
+            SecretRedactor.redact("Authorization: BearerToken123")
+        )
+    }
+
+    // ---- v1.0.12: QA-N5 — unpinned behaviours, tests only ----
+
+    @Test
+    fun `QA-N5 secretKey camelCase assignment is redacted`() {
+        // `secret[_-]?key` matches with an empty separator, so
+        // the camelCase spelling redacted all along — pinned
+        // here so a future alternation change cannot silently
+        // re-open it.
+        assertEquals(
+            "secretKey=<redacted-token>; ok=1",
+            SecretRedactor.redact("secretKey=abc123; ok=1")
+        )
+    }
+
+    @Test
+    fun `QA-N5 hyphenated x-api-key assignment is redacted`() {
+        // The lookbehind passes at `api` (preceded by `-`),
+        // and `[_-]?` takes the `-` inside `api-key` — pins
+        // the hyphenated name and the hyphen prefix at once.
+        assertEquals(
+            "x-api-key=<redacted-token>; ok=1",
+            SecretRedactor.redact("x-api-key=abc; ok=1")
+        )
+    }
+
+    @Test
+    fun `QA-N5 value starting with Bearer still redacts`() {
+        // The header guard vetoes only the scheme word
+        // FOLLOWED BY WHITESPACE — `BearerToken123` (no space)
+        // redacts in full. Contrast `token=Bearer abc123`
+        // (scheme word + space), which still leaks by design.
+        assertEquals(
+            "token=<redacted-token>",
+            SecretRedactor.redact("token=BearerToken123")
+        )
+    }
+
+    @Test
+    fun `QA-N5 value starting with Basic still redacts`() {
+        assertEquals(
+            "token=<redacted-token>",
+            SecretRedactor.redact("token=BasicToken123")
+        )
+    }
+
+    // ---- v1.0.12: QA-N6 — JSON-quoted secret names ----
+
+    @Test
+    fun `QA-N6 json quoted token is redacted`() {
+        // The closing quote of the JSON name sat between the
+        // name and the colon, so the assignment step never
+        // matched. One optional quote class inside group 1
+        // closes it — the quote survives in the replacement.
+        assertEquals(
+            "{\"token\": \"<redacted-token>\"}",
+            SecretRedactor.redact("{\"token\": \"abc123\"}")
+        )
+    }
+
+    @Test
+    fun `QA-N6 json quoted session_id is redacted`() {
+        // Pins the suffixed name + quote interplay together.
+        assertEquals(
+            "{\"session_id\": \"<redacted-token>\"}",
+            SecretRedactor.redact("{\"session_id\": \"SID-999\"}")
+        )
+    }
+
+    @Test
+    fun `QA-N6 json quoted password redacts but other keys survive`() {
+        assertEquals(
+            "{\"password\": \"<redacted-token>\", \"ok\": 1}",
+            SecretRedactor.redact("{\"password\": \"hunter2\", \"ok\": 1}")
+        )
+    }
+
+    @Test
+    fun `QA-N6 json non-secret keys are untouched`() {
+        // The optional quote must not eat arbitrary JSON — a
+        // quoted non-secret name has no match at all.
+        assertEquals(
+            "{\"name\": \"ali\", \"ok\": 1}",
+            SecretRedactor.redact("{\"name\": \"ali\", \"ok\": 1}")
+        )
+    }
 }
