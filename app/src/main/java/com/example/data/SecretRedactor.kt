@@ -25,8 +25,16 @@ package com.example.data
  *    developer still sees which param it was), only the value is
  *    replaced → `<redacted-token>`. The delimiter is `[?&#]` (N2,
  *    v1.0.11): `#token=` in a fragment is a secret param too.
- * 3. `Authorization: Bearer|Basic <value>` header values →
- *    `<redacted-token>`.
+ * 3. `Authorization` / `auth` header values, `:` or `=` form
+ *    (`Authorization: Bearer|Basic <value>`,
+ *    `authorization=Bearer <value>`) → `<redacted-token>`.
+ *    QA-N4 (v1.0.12): the `=` form leaked — AUTH_HEADER
+ *    required a literal `:`, and the assignment step's header
+ *    guard vetoes the bare scheme word + space. The short name
+ *    `auth` is claimed too. The `\s+` after the scheme stays:
+ *    a value merely starting with Bearer/Basic (`BearerToken`)
+ *    is NOT claimed here — the assignment step redacts it
+ *    whole.
  * 4. Secret assignments (`token=...`, `session=...`, `auth=...`,
  *    `key=...`, `api_key: "..."`, `password = '...'`) — the name
  *    list matches step 2 (R4b fix round: the old list covered only
@@ -44,6 +52,12 @@ package com.example.data
  *    value may not END in `.` (a trailing sentence period used
  *    to be eaten) but `.` is NOT excluded outright — a JWT-style
  *    value redacts in full.
+ *    QA-N6 (v1.0.12): a name may carry an optional closing
+ *    quote (`{"token": "..."}`) — one optional quote class
+ *    inside group 1, so the quote survives in the replacement. The header guard
+ *    still vetoes a bare scheme word + space, so
+ *    `{"authorization": "Bearer abc123"}` still leaks (known
+ *    residual, recorded in BUILD-1.0.12 §1).
  * 5. Card-like numbers: 15–19 consecutive digits, or 4 groups of 4
  *    digits separated by `-`/space → `<redacted-card>`. The plain
  *    form starts at 15 digits on purpose: a 13-digit run in a log
@@ -81,8 +95,15 @@ object SecretRedactor {
         "([?&#](?:token|key|password|passwd|secret|auth|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token|session|sessionid)[^=]*=)[^&\\s\"']*",
         RegexOption.IGNORE_CASE
     )
+    // QA-N4 (v1.0.12): the separator is `:` or `=` and the name
+    // may be the short `auth` — `authorization=Bearer <value>`
+    // and `auth=Bearer <value>` leaked before (the assignment
+    // step's header guard vetoes the bare scheme word). The
+    // `\s+` after the scheme stays: a value merely starting
+    // with Bearer/Basic (`BearerToken`) must NOT be claimed
+    // here — the assignment step redacts it whole.
     private val AUTH_HEADER = Regex(
-        "(Authorization:\\s*(?:Bearer|Basic)\\s+)\\S+",
+        "((?:Authorization|auth)\\s*[:=]\\s*(?:Bearer|Basic)\\s+)\\S+",
         RegexOption.IGNORE_CASE
     )
     // The value stops at a quote, whitespace, comma, brace, `&`
@@ -117,8 +138,13 @@ object SecretRedactor {
     //   caught by the old header test on the first GREEN run.
     //   A value merely STARTING with Bearer/Basic (`BearerToken`)
     //   still redacts — only the scheme word + space is exempt.
+    // - QA-N6 (v1.0.12): one optional quote class after the
+    //   name inside group 1 — a JSON-quoted name
+    //   ({"token": ...}) now matches, and the quote survives
+    //   in `$1`. The lookbehind, the header guard and the
+    //   value class are untouched.
     private val SECRET_ASSIGNMENT = Regex(
-        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
+        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
         RegexOption.IGNORE_CASE
     )
     private val CARD_GROUPED = Regex("\\b\\d{4}[- ]\\d{4}[- ]\\d{4}[- ]\\d{4}\\b")
