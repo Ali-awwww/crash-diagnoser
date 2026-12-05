@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.data.CrashEntity
+import com.example.data.CrashExport
 import com.example.data.CrashExportEntry
 import com.example.data.CrashGroupStats
 import com.example.data.CrashMarkdown
@@ -126,6 +127,12 @@ fun CrashesScreen(
             )
             val file = File(context.cacheDir, "crash-diagnoser-filtered-${System.currentTimeMillis()}.md")
             file.writeText(text)
+            // N5 (v1.0.11): prune old filtered .md files — every
+            // save used to write a new file and nothing ever
+            // deleted the old ones (same class as 446, which
+            // pruned only ZIPs). The file just written is the
+            // newest, so it is never the one deleted.
+            CrashExport.pruneOldFilteredMarkdown(context.cacheDir)
             val uri = FileProvider.getUriForFile(
                 context, "${context.packageName}.fileprovider", file
             )
