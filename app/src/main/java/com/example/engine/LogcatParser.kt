@@ -5,10 +5,22 @@ data class ParsedCrash(
     val signal: String, // FATAL_EXC | HAS_DIED | NATIVE | ANR
     val exceptionType: String,
     val exceptionMessage: String,
-    val rawLog: String
+    val rawLog: String,
+    // 383 (v1.0.10): the log lines that ran just BEFORE this crash
+    // (snapshot of the ring buffer when the crash block opened) —
+    // empty when the stream started with the crash itself.
+    val preCrashLines: List<String> = emptyList()
 )
 
-class LogcatParser {
+// 444 (v1.0.10): the block timeout (2 s) runs on a MONOTONIC clock
+// by default in production — the parser takes its "now" from
+// [nowMs], and MonitorService passes SystemClock.elapsedRealtime().
+// The default is the wall clock ONLY so the class stays plain-JVM
+// (and the old sleep-based tests keep working); a wall-clock jump
+// (NTP / manual change) used to freeze a block forever or flush it
+// early. Tests inject a fake clock instead of sleeping. Recorded
+// timestamps (detectedAt) stay wall-clock — only timeouts move.
+class LogcatParser(private val nowMs: () -> Long = { System.currentTimeMillis() }) {
     private var inFatalBlock = false
     private var inNativeBlock = false
     // ANR (v1.0.7): an "ANR in <pkg>" line opens a short block so the
@@ -38,9 +50,19 @@ class LogcatParser {
     private var currentExceptionMessage = ""
     private var deepestCausedByExc = ""
     private var lastLineTime = 0L
+    // 383 (v1.0.10): ring buffer of the last 30 fed lines (the
+    // crash's context). Snapshotted into currentBlockPreCrash when
+    // a block opens — the lines BEFORE the crash, not its trace.
+    // Fed in feedLine() (the single external entry) so a line the
+    // parser re-feeds internally is never recorded twice.
+    private val recentLines = ArrayDeque<String>()
+    private var currentBlockPreCrash: List<String> = emptyList()
 
     fun feedLine(line: String): ParsedCrash? {
-        val now = System.currentTimeMillis()
+        val now = nowMs()
+        // 383: record the line BEFORE any opener can snapshot.
+        recentLines.addLast(line)
+        if (recentLines.size > 30) recentLines.removeFirst()
 
         // Check 2-second timeout on open blocks.
         // D5 (v1.0.8): the old branch DISCARDED feedLineInternal's
@@ -83,15 +105,36 @@ class LogcatParser {
         return result
     }
 
+    // 383 (v1.0.10): the lines before the line currently being
+    // fed — the last element of the ring buffer IS the current
+    // line (feedLine() appended it), so it is dropped.
+    private fun snapshotPreCrash(): List<String> = recentLines.dropLast(1).toList()
+
     private fun feedLineInternal(line: String, now: Long): ParsedCrash? {
         lastLineTime = now
 
-        if (line.contains("*** *** ***") || line.contains("SIGSEGV") || line.contains("SIGABRT") || line.contains("SIGBUS")) {
+        // 438 (v1.0.10): the native opener is under the same tag
+        // discipline as the 330 openers and the 331 terminator — a
+        // bare contains("SIGSEGV") used to fire on ANY line, even a
+        // message line inside an open FATAL block ("RuntimeException:
+        // SIGSEGV handler…"), splitting one crash into FATAL_EXC +
+        // NATIVE rows. Now it opens only on a threadtime line whose
+        // tag is DEBUG (the "*** *** ***" header) or libc (the
+        // "Fatal signal" line), or on a bare line with no threadtime
+        // shape at all (test fixtures / malformed lines — the same
+        // allowance the 331 terminator makes). Honest limit, same
+        // as 331: if XOS logs tombstones under another tag (item
+        // 358), the opener misses them — the tag set is one place
+        // to extend when the device confirms it.
+        val nativeTag = threadtimeTag(line)
+        val nativeOpener = line.contains("*** *** ***") || line.contains("SIGSEGV") || line.contains("SIGABRT") || line.contains("SIGBUS")
+        if (nativeOpener && (nativeTag == null || nativeTag == "DEBUG" || nativeTag == "libc")) {
             if (!inNativeBlock) {
                 val pending = if (inFatalBlock) flushFatal() else if (inAnrBlock) flushAnr() else null
                 inNativeBlock = true
                 currentBlockLines.clear()
                 currentBlockLines.add(line)
+                currentBlockPreCrash = snapshotPreCrash()
                 currentPkg = ""
                 if (pending != null) return pending
             } else {
@@ -177,7 +220,10 @@ class LogcatParser {
                     signal = "HAS_DIED",
                     exceptionType = "ProcessHasDied",
                     exceptionMessage = "Process has died",
-                    rawLog = line.take(32768)
+                    rawLog = line.take(32768),
+                    // 383 (v1.0.10): a death has no block, so the
+                    // snapshot is attached directly.
+                    preCrashLines = snapshotPreCrash()
                 )
                 // E3 (v1.0.7): flush an open FATAL/ANR block first — the
                 // old code returned the death immediately and left the
@@ -214,6 +260,7 @@ class LogcatParser {
             inFatalBlock = true
             currentBlockLines.clear()
             currentBlockLines.add(line)
+            currentBlockPreCrash = snapshotPreCrash()
             currentPkg = ""
             currentExceptionType = ""
             currentExceptionMessage = ""
@@ -240,6 +287,7 @@ class LogcatParser {
                 inAnrBlock = true
                 currentBlockLines.clear()
                 currentBlockLines.add(line)
+                currentBlockPreCrash = snapshotPreCrash()
                 currentPkg = pkgMatch.groupValues[1]
                 currentAnrReason = ""
                 extractAnrReason(line)
@@ -377,10 +425,16 @@ class LogcatParser {
         currentExceptionMessage = ""
         deepestCausedByExc = ""
         lastLineTime = 0L
+        // 383 (v1.0.10): the ring buffer and the pending snapshot
+        // belong to the old target too.
+        recentLines.clear()
+        currentBlockPreCrash = emptyList()
     }
 
     fun checkTimeout(): ParsedCrash? {
-        val now = System.currentTimeMillis()
+        // 444 (v1.0.10): the 2 s timeout runs on the injected clock
+        // (monotonic in production) — see the class doc.
+        val now = nowMs()
         if ((inFatalBlock || inNativeBlock || inAnrBlock) && now - lastLineTime > 2000) {
             return flush()
         }
@@ -459,12 +513,17 @@ class LogcatParser {
         val finalExc = if (deepestCausedByExc.isNotBlank()) deepestCausedByExc else (if (currentExceptionType.isNotBlank()) currentExceptionType else "RuntimeException")
         val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.app"
         currentBlockLines.clear()
+        // 383: the snapshot rides with the crash, then clears — a
+        // later block must not inherit this block's context.
+        val preCrash = currentBlockPreCrash
+        currentBlockPreCrash = emptyList()
         return ParsedCrash(
             packageName = pkg,
             signal = "FATAL_EXC",
             exceptionType = finalExc,
             exceptionMessage = currentExceptionMessage.ifBlank { "Fatal exception occurred" },
-            rawLog = raw.take(32768)
+            rawLog = raw.take(32768),
+            preCrashLines = preCrash
         )
     }
 
@@ -474,12 +533,15 @@ class LogcatParser {
         val pkg = if (currentPkg.isNotBlank()) currentPkg else "unknown.native.app"
         currentPkg = ""
         currentBlockLines.clear()
+        val preCrash = currentBlockPreCrash
+        currentBlockPreCrash = emptyList()
         return ParsedCrash(
             packageName = pkg,
             signal = "NATIVE",
             exceptionType = "NativeCrash (SIGSEGV/SIGABRT)",
             exceptionMessage = "Native crash detected",
-            rawLog = raw.take(32768)
+            rawLog = raw.take(32768),
+            preCrashLines = preCrash
         )
     }
 
@@ -532,12 +594,15 @@ class LogcatParser {
         val reason = currentAnrReason
         currentAnrReason = ""
         currentBlockLines.clear()
+        val preCrash = currentBlockPreCrash
+        currentBlockPreCrash = emptyList()
         return ParsedCrash(
             packageName = pkg,
             signal = "ANR",
             exceptionType = "ApplicationNotResponding",
             exceptionMessage = if (reason.isNotBlank()) reason else "Application not responding",
-            rawLog = raw.take(32768)
+            rawLog = raw.take(32768),
+            preCrashLines = preCrash
         )
     }
 }

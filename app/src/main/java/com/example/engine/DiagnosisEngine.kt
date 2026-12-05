@@ -35,6 +35,11 @@ object DiagnosisEngine {
             )
         }
 
+        // 384 (v1.0.10): the lowercased message, shared by the
+        // message-pattern branches (keys 25–26). Key 20 defines its
+        // own local copy inside its block; this one is function-wide.
+        val msgLower = message.lowercase()
+
         return when {
             exc.contains("nullpointerexception") -> DiagnosisResult(
                 1,
@@ -129,7 +134,6 @@ object DiagnosisEngine {
             // internet / DNS) from a refused connection (server down)
             // by the message text.
             exc.contains("unknownhostexception") || exc.contains("connectexception") -> {
-                val msgLower = message.lowercase()
                 // 354 (v1.0.9): no message at all — say so neutrally.
                 // The old else-branch wording ("refused / did not
                 // respond") asserted a cause the empty message does
@@ -180,6 +184,90 @@ object DiagnosisEngine {
             exc.contains("calledfromwrongthreadexception") -> DiagnosisResult(
                 24,
                 "التطبيق حاول تحديث الشاشة من خيط غير خيط الواجهة — خلل داخلي",
+                "أعد تشغيل التطبيق. إن تكرر، أبلغ المطوّر.",
+                "مؤكد"
+            )
+            // 384 + 390 (v1.0.10): memory pressure (25), infinite
+            // loops / retry storms (26) and StrictMode violations
+            // (32) — all message- or type-pattern branches, placed
+            // with the 385 keys before the generic RuntimeException
+            // branch (key 13). Honest scope, stated openly:
+            // - Key 25 fires on the MESSAGE, not the type:
+            //   OutOfMemoryError the TYPE is already key 2, so 25
+            //   catches the same evidence carried by another type
+            //   (e.g. a RuntimeException wrapping "Failed to
+            //   allocate…") or a GC-thrashing / low-memory warning
+            //   in the message. The parser does not synthesize such
+            //   messages — 25 fires only when the log carries them.
+            // - Key 26 likewise fires on loop/storm wording in the
+            //   message. The RELIABLE storm detector is the 390
+            //   occurrence counter (CrashGroupStats.isStorm), not
+            //   this key — a single diagnose() call cannot see
+            //   density. StackOverflowError (infinite recursion)
+            //   is already key 11.
+            // - Key 32 fires on *Violation types (all StrictMode
+            //   violations are android.os.strictmode.*Violation).
+            //   The parser does not open blocks for StrictMode
+            //   log lines (no crash block there), so 32 fires when
+            //   a violation surfaces as the crash's exception type.
+            // Keys 25–26 are the numbers RESEARCH-1.0.9 §7
+            // reserved for 384; 32 is the next free key after the
+            // 385 keys (27–31).
+            msgLower.contains("gc_for_alloc") || msgLower.contains("waitforconcurrentgc") ||
+                msgLower.contains("waitforgctocomplete") || msgLower.contains("low memory") ||
+                msgLower.contains("failed to allocate") || msgLower.contains("grow heap") ||
+                msgLower.contains("ontrimmemory") || msgLower.contains("out of memory") -> DiagnosisResult(
+                25,
+                "ضغط على الذاكرة — النظام يفرّغ الذاكرة باستمرار أو كاد ينفد منها أثناء عمل التطبيق",
+                "1. أغلق التطبيقات الأخرى وحرّر مساحة في الهاتف.\n2. إن تكرر مع تطبيق واحد فقط، فالمشكلة في التطبيق نفسه — حدّثه أو أبلغ مطوّره.",
+                "محتمل"
+            )
+            msgLower.contains("infinite loop") || msgLower.contains("endless loop") ||
+                msgLower.contains("too many retries") || msgLower.contains("retry storm") ||
+                msgLower.contains("loop detected") -> DiagnosisResult(
+                26,
+                "التطبيق دخل في حلقة أو عاصفة إعادة محاولة — يكرر العملية نفسها بلا توقف",
+                "1. أعد تشغيل التطبيق.\n2. إن تكرر فوراً بعد الفتح، امسح ذاكرته المؤقتة من الإعدادات.\n3. إن استمر، أبلغ المطوّر.",
+                "محتمل"
+            )
+            exc.contains("strictmode") || exc.contains("violation") -> DiagnosisResult(
+                32,
+                "مخالفة StrictMode — التطبيق فعل عملاً ثقيلاً (قرص أو شبكة) في خيط الواجهة",
+                "1. أعد تشغيل التطبيق.\n2. إن تكرر، فالمشكلة في التطبيق — أبلغ مطوّره.",
+                "مؤكد"
+            )
+            // 385 (v1.0.10): the remaining D18 keys — ClassCast,
+            // NumberFormat, FileNotFound/IOException, DeadObject,
+            // BadToken. All five sit BEFORE the generic
+            // RuntimeException branch (key 13), like keys 20–24
+            // before them.
+            exc.contains("classcastexception") -> DiagnosisResult(
+                27,
+                "التطبيق خلط بين نوعين — حاول استخدام شيء كنوع آخر",
+                "أعد تشغيل التطبيق. إن تكرر، حدّثه أو أبلغ المطوّر.",
+                "مؤكد"
+            )
+            exc.contains("numberformatexception") -> DiagnosisResult(
+                28,
+                "التطبيق حاول قراءة رقم بصيغة خاطئة — خلل داخلي",
+                "أعد تشغيل التطبيق. إن تكرر، حدّثه أو أبلغ المطوّر.",
+                "مؤكد"
+            )
+            exc.contains("filenotfoundexception") || exc.contains("ioexception") -> DiagnosisResult(
+                29,
+                "تعذّر الوصول إلى ملف أو قراءة بيانات — الملف مفقود أو التخزين غير متاح",
+                "1. تأكد أن مساحة الهاتف غير ممتلئة.\n2. إن كان الملف من تطبيق آخر، ثبّته أو حدّثه.\n3. إن تكرر، أبلغ مطوّر التطبيق.",
+                "محتمل"
+            )
+            exc.contains("deadobjectexception") -> DiagnosisResult(
+                30,
+                "انقطع الاتصال بخدمة نظام كان التطبيق يستخدمها — غالباً بعد إيقاف الخدمة أو نفاد الذاكرة",
+                "أعد تشغيل التطبيق. إن تكرر مع كل التطبيقات، أعد تشغيل الهاتف.",
+                "محتمل"
+            )
+            exc.contains("badtokenexception") -> DiagnosisResult(
+                31,
+                "التطبيق حاول فتح نافذة بعد إغلاق شاشته — خلل داخلي في التوقيت",
                 "أعد تشغيل التطبيق. إن تكرر، أبلغ المطوّر.",
                 "مؤكد"
             )
