@@ -205,8 +205,14 @@ object DiagnosisEngine {
             //   this key — a single diagnose() call cannot see
             //   density. StackOverflowError (infinite recursion)
             //   is already key 11.
-            // - Key 32 fires on *Violation types (all StrictMode
-            //   violations are android.os.strictmode.*Violation).
+            // - Key 32 fires on StrictMode types ONLY (N3,
+            //   v1.0.11): `exc.contains("strictmode")` alone.
+            //   Every `android.os.strictmode.*Violation`
+            //   contains `strictmode` in its package, so no true
+            //   positive is lost; the old second clause
+            //   (`|| exc.contains("violation")`) also fired on
+            //   unrelated types such as
+            //   `javax.validation.ConstraintViolationException`.
             //   The parser does not open blocks for StrictMode
             //   log lines (no crash block there), so 32 fires when
             //   a violation surfaces as the crash's exception type.
@@ -230,7 +236,7 @@ object DiagnosisEngine {
                 "1. أعد تشغيل التطبيق.\n2. إن تكرر فوراً بعد الفتح، امسح ذاكرته المؤقتة من الإعدادات.\n3. إن استمر، أبلغ المطوّر.",
                 "محتمل"
             )
-            exc.contains("strictmode") || exc.contains("violation") -> DiagnosisResult(
+            exc.contains("strictmode") -> DiagnosisResult(
                 32,
                 "مخالفة StrictMode — التطبيق فعل عملاً ثقيلاً (قرص أو شبكة) في خيط الواجهة",
                 "1. أعد تشغيل التطبيق.\n2. إن تكرر، فالمشكلة في التطبيق — أبلغ مطوّره.",
