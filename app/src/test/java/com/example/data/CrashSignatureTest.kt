@@ -192,4 +192,64 @@ class CrashSignatureTest {
         val sig = CrashSignature.signature("com.example.app", "java.lang.NullPointerException", raw)
         assertFalse(sig.contains("|h"))
     }
+
+    // ---- v1.0.11: N1 — 439 hash must not include threadtime/PIDs ----
+
+    private fun traceAt(prefix: String, vararg frames: String): String =
+        "$prefix E AndroidRuntime: FATAL EXCEPTION: main\n" +
+            "$prefix E AndroidRuntime: Process: com.example.app, PID: 5678\n" +
+            "$prefix E AndroidRuntime: java.lang.RuntimeException: boom\n" +
+            frames.joinToString("\n") { "$prefix E AndroidRuntime:   at $it" }
+
+    @Test
+    fun `N1 same unknown crash at a different time and pid is one signature`() {
+        // The defect N1 fixes: the 439 hash was over the FULL
+        // stored lines, so the date/time/PID/TID prefix survived
+        // and the same unknown crash at a different time hashed
+        // differently and opened a new row.
+        val frames = arrayOf(
+            "com.shared.Lib.crash(Lib.java:10)",
+            "com.shared.Lib.helper(Lib.java:2)"
+        )
+        val a = traceAt("12-03 10:00:00.000  1234  1234", *frames)
+        val b = traceAt("12-04 23:59:59.999  9876  5432", *frames)
+        assertEquals(
+            CrashSignature.signature("unknown.app", "java.lang.RuntimeException", a),
+            CrashSignature.signature("unknown.app", "java.lang.RuntimeException", b)
+        )
+    }
+
+    @Test
+    fun `N1 unknown traces differing only in the third frame have different signatures`() {
+        // The hash input must include ALL frames, not just the
+        // first two — the base already uses the first two, so
+        // hashing only those would add nothing over the base and
+        // would silently re-merge the 439 case.
+        val head = arrayOf(
+            "com.shared.Lib.crash(Lib.java:10)",
+            "com.shared.Lib.helper(Lib.java:2)"
+        )
+        val a = trace(*head, "com.example.app.Deep.one(One.java:1)")
+        val b = trace(*head, "com.example.app.Deep.two(Two.java:2)")
+        assertFalse(
+            CrashSignature.isSameCrash(
+                "unknown.app", "java.lang.RuntimeException", a,
+                "unknown.app", "java.lang.RuntimeException", b
+            )
+        )
+    }
+
+    @Test
+    fun `N1 known package same crash at a different time is one signature without a hash`() {
+        val frames = arrayOf(
+            "com.example.app.Main.onCreate(Main.java:10)",
+            "com.example.app.Helper.doIt(Helper.java:3)"
+        )
+        val a = traceAt("12-03 10:00:00.000  1234  1234", *frames)
+        val b = traceAt("12-04 23:59:59.999  9876  5432", *frames)
+        val sigA = CrashSignature.signature("com.example.app", "java.lang.NullPointerException", a)
+        val sigB = CrashSignature.signature("com.example.app", "java.lang.NullPointerException", b)
+        assertEquals(sigA, sigB)
+        assertFalse(sigA.contains("|h"))
+    }
 }

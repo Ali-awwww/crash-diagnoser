@@ -153,4 +153,75 @@ class CrashExportTest {
             dir.delete()
         }
     }
+
+    // ---- v1.0.11: N5 — filtered .md files are pruned ----
+
+    private fun filteredDir(suffix: String): File {
+        val dir = File(
+            System.getProperty("java.io.tmpdir"),
+            "crash-diagnoser-prune-md-$suffix-${System.nanoTime()}"
+        )
+        dir.mkdirs()
+        return dir
+    }
+
+    private fun cleanDir(dir: File) {
+        dir.listFiles()?.forEach { it.delete() }
+        dir.delete()
+    }
+
+    @Test
+    fun `N5 pruneOldFilteredMarkdown keeps the three newest and deletes the rest`() {
+        val dir = filteredDir("keep")
+        try {
+            for (i in 1..5) {
+                val f = File(dir, "crash-diagnoser-filtered-$i.md")
+                f.writeText("filtered $i")
+                f.setLastModified(1_700_000_000_000L + i * 1000)
+            }
+            assertEquals(2, CrashExport.pruneOldFilteredMarkdown(dir))
+            assertFalse(File(dir, "crash-diagnoser-filtered-1.md").exists())
+            assertFalse(File(dir, "crash-diagnoser-filtered-2.md").exists())
+            assertTrue(File(dir, "crash-diagnoser-filtered-3.md").exists())
+            assertTrue(File(dir, "crash-diagnoser-filtered-5.md").exists())
+        } finally {
+            cleanDir(dir)
+        }
+    }
+
+    @Test
+    fun `N5 pruneOldFilteredMarkdown leaves a zip with the filtered prefix untouched`() {
+        // The extension filter, not just the prefix, decides:
+        // a `.zip` file carrying the filtered prefix is not a
+        // filtered Markdown file and must survive.
+        val dir = filteredDir("zip")
+        try {
+            val zip = File(dir, "crash-diagnoser-filtered-1.zip")
+            zip.writeText("zip")
+            zip.setLastModified(1_700_000_000_000L)
+            assertEquals(0, CrashExport.pruneOldFilteredMarkdown(dir))
+            assertTrue(zip.exists())
+        } finally {
+            cleanDir(dir)
+        }
+    }
+
+    @Test
+    fun `N5 pruneOldFilteredMarkdown leaves other prefix markdown untouched`() {
+        val dir = filteredDir("other")
+        try {
+            for (i in 1..5) {
+                val f = File(dir, "crash-diagnoser-filtered-$i.md")
+                f.writeText("filtered $i")
+                f.setLastModified(1_700_000_000_000L + i * 1000)
+            }
+            val other = File(dir, "other-notes.md")
+            other.writeText("keep me")
+            other.setLastModified(1_700_000_000_000L)
+            assertEquals(2, CrashExport.pruneOldFilteredMarkdown(dir))
+            assertTrue(other.exists())
+        } finally {
+            cleanDir(dir)
+        }
+    }
 }

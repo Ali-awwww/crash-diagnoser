@@ -167,4 +167,156 @@ class SecretRedactorTest {
         assertFalse(out.contains("AT-222"))
         assertFalse(out.contains("AC-333"))
     }
+
+    // ---- v1.0.11: QA-N1 — suffixed secret names leak ----
+
+    @Test
+    fun `QA-N1 session_id assignment is redacted`() {
+        // The assignment step required the name immediately
+        // followed by `:`/`=`; `session_id=` never matched
+        // (`session` is followed by `_`, `sessionid` needs the
+        // contiguous spelling). The explicit `session[_-]?id`
+        // form closes it — and must keep working AFTER the
+        // QA-N2 boundary lands.
+        val out = SecretRedactor.redact("session_id=abc123; ok=1")
+        assertTrue(out.contains("session_id=<redacted-token>"))
+        assertFalse(out.contains("abc123"))
+        assertTrue(out.contains("ok=1"))
+    }
+
+    @Test
+    fun `QA-N1 session-id assignment is redacted`() {
+        val out = SecretRedactor.redact("session-id=abc123")
+        assertTrue(out.contains("session-id=<redacted-token>"))
+        assertFalse(out.contains("abc123"))
+    }
+
+    @Test
+    fun `QA-N1 authorization assignment is redacted`() {
+        // `authorization=` never matched: `auth` is followed
+        // by `o`. The explicit `authorization` form closes it.
+        val out = SecretRedactor.redact("authorization=abc123; ok=1")
+        assertTrue(out.contains("authorization=<redacted-token>"))
+        assertFalse(out.contains("abc123"))
+        assertTrue(out.contains("ok=1"))
+    }
+
+    @Test
+    fun `QA-N1 secret_key assignment is redacted after the boundary fix`() {
+        // `secret_key=` redacted pre-fix only via substring
+        // `key` — the QA-N2 boundary must not take that away.
+        // The explicit `secret[_-]?key` form pins it, and the
+        // `_`-preceded `key` path pins it independently.
+        val out = SecretRedactor.redact("secret_key=abc123; ok=1")
+        assertTrue(out.contains("secret_key=<redacted-token>"))
+        assertFalse(out.contains("abc123"))
+        assertTrue(out.contains("ok=1"))
+    }
+
+    // ---- v1.0.11: QA-N2 — substring name match over-redacts ----
+
+    @Test
+    fun `QA-N2 monkey assignment is untouched`() {
+        // `monkey=` redacted pre-fix via substring `key`
+        // (preceded by `n`, followed by `=`). The
+        // `(?<![A-Za-z0-9])` boundary blocks exactly the
+        // glued-letter cases.
+        assertEquals("monkey=abc", SecretRedactor.redact("monkey=abc"))
+    }
+
+    @Test
+    fun `QA-N2 donkey assignment is untouched`() {
+        assertEquals("donkey=abc", SecretRedactor.redact("donkey=abc"))
+    }
+
+    @Test
+    fun `QA-N2 compound secret name with underscore prefix still redacts`() {
+        // `\b` would break this (`_` is a word character, so
+        // `\bauth` never matches in `my_auth_token=`); the
+        // lookbehind allows a name preceded by `_` or `-`.
+        val out = SecretRedactor.redact("my_auth_token=AT-999")
+        assertTrue(out.contains("my_auth_token=<redacted-token>"))
+        assertFalse(out.contains("AT-999"))
+    }
+
+    // ---- v1.0.11: N2 — userinfo credentials in URLs ----
+
+    @Test
+    fun `N2 url userinfo credentials are redacted`() {
+        // Pre-fix the EMAIL step mangled this: it matched
+        // `password@host.com` as an email, leaving
+        // `https://user:<redacted-email>` — username leaked,
+        // URL corrupted. The userinfo step runs FIRST.
+        val out = SecretRedactor.redact(
+            "GET https://user:password@host.com/path"
+        )
+        assertTrue(out.contains("https://<redacted-userinfo>@host.com/path"))
+        assertFalse(out.contains("user:password"))
+        assertFalse(out.contains("password@host.com"))
+    }
+
+    @Test
+    fun `N2 userinfo and query token compose`() {
+        val out = SecretRedactor.redact(
+            "https://user:password@host.com/data?token=abc123&ok=1"
+        )
+        assertTrue(out.contains("https://<redacted-userinfo>@host.com/data?token=<redacted-token>&ok=1"))
+        assertFalse(out.contains("abc123"))
+        assertFalse(out.contains("password"))
+    }
+
+    @Test
+    fun `N2 fragment secret param is redacted`() {
+        // The URL step required `[?&]` before the name, so
+        // `#token=` passed through. The delimiter is now `[?&#]`.
+        val out = SecretRedactor.redact("https://host.example/page#token=abc123")
+        assertTrue(out.contains("#token=<redacted-token>"))
+        assertFalse(out.contains("abc123"))
+    }
+
+    @Test
+    fun `N2 plain email still redacts as email`() {
+        // The userinfo step does not fire without `://`, so a
+        // bare address still takes the email path.
+        val out = SecretRedactor.redact("contact ali@example.com please")
+        assertTrue(out.contains("<redacted-email>"))
+        assertFalse(out.contains("ali@example.com"))
+    }
+
+    // ---- v1.0.11: R16 — trailing period consumed ----
+
+    @Test
+    fun `R16 trailing period after a redacted value is kept`() {
+        // The value class included `.`, so `token=abc.`
+        // redacted to `token=<redacted-token>` — the sentence
+        // period was eaten. The value may not END in `.`.
+        assertEquals(
+            "token=<redacted-token>.",
+            SecretRedactor.redact("token=abc.")
+        )
+    }
+
+    @Test
+    fun `R16 dots inside a value are fully redacted`() {
+        // `.` is NOT excluded outright: a JWT-style value must
+        // redact in full, not truncate at the first dot.
+        assertEquals(
+            "token=<redacted-token>",
+            SecretRedactor.redact("token=abc.def")
+        )
+        assertEquals(
+            "token=<redacted-token>",
+            SecretRedactor.redact(
+                "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature"
+            )
+        )
+    }
+
+    @Test
+    fun `R16 single character value keeps its trailing period`() {
+        assertEquals(
+            "token=<redacted-token>.",
+            SecretRedactor.redact("token=Z.")
+        )
+    }
 }

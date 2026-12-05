@@ -108,4 +108,47 @@ class CrashGroupStatsTest {
         )
         assertFalse(CrashGroupStats.isStorm(justOutside, now))
     }
+
+    // ---- v1.0.11: N4 — firstBuild survives seven silent days ----
+
+    @Test
+    fun `N4 firstBuild survives eight silent days`() {
+        // The defect N4 fixes: once all of a signature's times
+        // aged past the 7-day window, the whole line — including
+        // firstBuild — was dropped, so a repeat after 8 silent
+        // days re-opened with firstBuild = current build and a
+        // false "جديد" badge. The line is now retained with
+        // empty times.
+        val eightDays = 8L * 24 * 60 * 60 * 1000
+        val first = CrashGroupStats.record(emptyList(), sig, 11, now)
+        val otherSig = "com.other.app|java.lang.RuntimeException|com.other.App.run(App.java)"
+        val after = CrashGroupStats.record(first, otherSig, 12, now + eightDays)
+        assertEquals(2, after.size)
+        val kept = after.first { it.signature == sig }
+        assertEquals(11, kept.firstBuild)
+        assertTrue(kept.times.isEmpty())
+    }
+
+    @Test
+    fun `N4 empty times line round trips through parse and serialize`() {
+        val parsed = CrashGroupStats.parse("$sig|11|")
+        assertEquals(1, parsed.size)
+        assertEquals(sig, parsed[0].signature)
+        assertEquals(11, parsed[0].firstBuild)
+        assertTrue(parsed[0].times.isEmpty())
+        assertEquals("$sig|11|", CrashGroupStats.serialize(parsed))
+    }
+
+    @Test
+    fun `N4 repeat after silence keeps the original firstBuild`() {
+        val eightDays = 8L * 24 * 60 * 60 * 1000
+        val first = CrashGroupStats.record(emptyList(), sig, 11, now)
+        val otherSig = "com.other.app|java.lang.RuntimeException|com.other.App.run(App.java)"
+        val silent = CrashGroupStats.record(first, otherSig, 12, now + eightDays)
+        val repeat = CrashGroupStats.record(silent, sig, 12, now + eightDays + 1)
+        val kept = repeat.first { it.signature == sig }
+        assertEquals(11, kept.firstBuild)
+        assertEquals(listOf(now + eightDays + 1), kept.times)
+        assertFalse(CrashGroupStats.isNew(kept, 12))
+    }
 }
