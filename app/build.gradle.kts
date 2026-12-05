@@ -2,7 +2,12 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
+  // 445 (v1.0.10): the secrets Gradle plugin REMOVED — zero
+  // references anywhere: UPDATE_API_URL / TARGET_REPO are plain
+  // `private const val`s in UpdateChecker.kt, no code reads any
+  // secrets-plugin-generated BuildConfig field, and the repo has
+  // no .env (only .env.example). The `secrets {}` block below is
+  // removed with it. Catalog entry stays in libs.versions.toml.
 }
 
 android {
@@ -13,8 +18,8 @@ android {
     applicationId = "com.aistudio.crashdiagnoser"
     minSdk = 26
     targetSdk = 34
-    versionCode = 10
-    versionName = "1.0.9"
+    versionCode = 11
+    versionName = "1.0.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,11 +69,7 @@ android {
   }
 }
 
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-}
+  // 445 (v1.0.10): secrets block REMOVED with the plugin (above).
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
@@ -83,18 +84,30 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
-  implementation(libs.androidx.navigation.compose)
+  // 1.0.10: androidx.navigation.compose REMOVED — zero references
+  // anywhere in app/src (MainActivity/AppLogsScreen use the material3
+  // NavigationBar/NavigationBarItem components, not androidx.navigation;
+  // no NavController, NavHost or navigation import exists). The
+  // catalog entry stays in libs.versions.toml (unused entries are
+  // valid); only the dependency line is gone.
   implementation(libs.shizuku.api)
   implementation(libs.shizuku.provider)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  implementation(libs.converter.moshi)
+  // 1.0.10: converter.moshi / moshi.kotlin / retrofit REMOVED —
+  // zero references anywhere in app/src (the update check uses
+  // okhttp3 + org.json directly, see UpdateChecker.kt; no Retrofit
+  // service, no @JsonClass, no Moshi adapter exists). okhttp stays:
+  // UpdateChecker builds its own OkHttpClient. Catalog entries stay
+  // in libs.versions.toml.
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
-  implementation(libs.moshi.kotlin)
+  // 445 (v1.0.10): logging-interceptor REMOVED — zero references
+  // anywhere in app/src (no HttpLoggingInterceptor is ever built;
+  // the update check uses a plain OkHttpClient).
+  // 1.0.10: removed with converter.moshi / retrofit (see above).
   implementation(libs.okhttp)
-  implementation(libs.retrofit)
+  // 1.0.10: removed — zero references (see above).
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
@@ -109,5 +122,6 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
-  "ksp"(libs.moshi.kotlin.codegen)
+  // 1.0.10: ksp moshi codegen REMOVED — no @JsonClass anywhere, so
+  // there is nothing for it to generate. Room's ksp line above stays.
 }
