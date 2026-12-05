@@ -27,7 +27,10 @@ import rikka.shizuku.Shizuku
 class MonitorService : Service() {
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
-    private val parser = LogcatParser()
+    // 444 (v1.0.10): the parser's block timeout runs on the
+    // MONOTONIC clock (elapsedRealtime) — a wall-clock jump can no
+    // longer freeze a block forever or flush it early.
+    private val parser = LogcatParser(nowMs = { android.os.SystemClock.elapsedRealtime() })
     // Serializes every access to the shared LogcatParser (D3): batches from
     // onLines, the scan flush and the onDestroy flush all go through this
     // one mutex, so two batches can never interleave lines inside feedLine
@@ -196,16 +199,34 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 336 (v1.0.9): a target change resets the parser — a
-        // half-open block for the old app must not absorb the new
-        // app's lines, and a death queued for the old app must not
-        // be delivered as the new target's. tryLock first: in the
-        // common case (no batch in flight) the reset is synchronous
-        // on this call, before the user service is retargeted below;
-        // if a batch holds the mutex, the reset is queued behind it
-        // on the same lock instead of racing it. A start with the
-        // SAME target (e.g. the scan intent, which carries no target
-        // extra) does not reset — nothing changed.
+        // 336 (v1.0.9) + F4 (v1.0.10): a target change resets the
+        // parser — a half-open block for the old app must not absorb
+        // the new app's lines, and a death queued for the old app
+        // must not be delivered as the new target's.
+        //
+        // F4 FIX — the reset is now SYNCHRONOUS under the lock, in
+        // this call, BEFORE anything below retargets the remote
+        // service. v1.0.9 queued the reset as a coroutine behind
+        // the mutex while `setTargetPackage` (local assignment AND
+        // the remote call below) proceeded immediately — so a
+        // new-target line arriving in the window was absorbed into
+        // the old block and discarded by the late reset, and the
+        // remote service was already filtering for the new target
+        // while the parser still held the old block. tryLock first:
+        // in the common case (no batch in flight) the reset is
+        // synchronous on this call; if a batch holds the mutex,
+        // runBlocking waits for it (the lock is held only for
+        // parsing, never for DB work — bounded, milliseconds —
+        // and onDestroy already runBlockings on this lock, so the
+        // pattern is established). Ordering guarantee: the reset
+        // completes before setTargetPackage below runs, so no
+        // ordering now depends on coroutine scheduling or on
+        // Mutex FIFO fairness (the fairness assumption is
+        // documented here only as the reason the queued path used
+        // to be *usually* right, not as something relied on).
+        // A start with the SAME target (e.g. the scan intent,
+        // which carries no target extra) does not reset — nothing
+        // changed.
         val newTarget = intent?.getStringExtra("target_package")
         if (newTarget != null && newTarget != targetPackage) {
             targetPackage = newTarget
@@ -216,9 +237,7 @@ class MonitorService : Service() {
                     parserMutex.unlock()
                 }
             } else {
-                serviceScope.launch {
-                    parserMutex.withLock { parser.reset() }
-                }
+                runBlocking { parserMutex.withLock { parser.reset() } }
             }
         } else if (newTarget != null) {
             targetPackage = newTarget
@@ -254,6 +273,23 @@ class MonitorService : Service() {
     }
 
     private suspend fun handleParsedCrash(parsed: com.example.engine.ParsedCrash) {
+        // 439 (v1.0.10): attribute an unknown-package row to the
+        // current target in per-app mode — the remote filter only
+        // passes the target's lines there, so the row IS the
+        // target's crash (its "Process:" line was simply missed).
+        // In global mode (no target) the row stays unknown, and
+        // the signature hash (CrashSignature) keeps apps apart.
+        val effectivePackage =
+            if (com.example.data.CrashSignature.isUnknownPackage(parsed.packageName) &&
+                !targetPackage.isNullOrEmpty()
+            ) targetPackage!! else parsed.packageName
+        val effective = if (effectivePackage == parsed.packageName) parsed
+        else parsed.copy(packageName = effectivePackage)
+        // 449(a) (v1.0.10): resolve the label BEFORE the write
+        // mutex — a PackageManager IPC must not serialize every
+        // crash write behind it. getAppLabel caches (below), so a
+        // repeat costs no IPC at all.
+        val appLabel = getAppLabel(effectivePackage)
         // N4: the whole write (dedup check + insert/increment +
         // notification) runs under the write mutex — see the field
         // comment. Mutex fairness queues concurrent batches in arrival
@@ -261,7 +297,7 @@ class MonitorService : Service() {
         // earlier batch released parserMutex, and the earlier batch
         // reaches this lock first.
         crashWriteMutex.withLock {
-            handleParsedCrashLocked(parsed)
+            handleParsedCrashLocked(effective, appLabel)
         }
     }
 
@@ -269,6 +305,13 @@ class MonitorService : Service() {
     // callback, the scan flush and the onDestroy flush all use this
     // exact rule — a crash is recorded only when no target is set
     // (global mode) or its package equals the target exactly.
+    // 439 (v1.0.10): an unknown-package row ALSO passes in per-app
+    // mode — it arrived through the target filter (the remote side
+    // only passes the target's lines there), so dropping it would
+    // silently lose a real crash for a missing "Process:" line.
+    // Its stored package is attributed to the target in
+    // handleParsedCrash; the filter's job here is only to decide
+    // whether the row belongs to this run at all.
     // D21 DECISION (v1.0.8, recorded in BUILD-1.0.8.md): the
     // onDestroy flush now applies this filter too — before, a
     // foreign-package crash found at shutdown was recorded even in
@@ -279,10 +322,14 @@ class MonitorService : Service() {
     // matching is exact everywhere already; the filter's substring
     // match was item 311, fixed in LogcatLineFilter.)
     private fun matchesTarget(parsed: com.example.engine.ParsedCrash): Boolean {
-        return targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage
+        return targetPackage == null || targetPackage!!.isEmpty() || parsed.packageName == targetPackage ||
+            com.example.data.CrashSignature.isUnknownPackage(parsed.packageName)
     }
 
-    private suspend fun handleParsedCrashLocked(parsed: com.example.engine.ParsedCrash) {
+    private suspend fun handleParsedCrashLocked(
+        parsed: com.example.engine.ParsedCrash,
+        appLabel: String
+    ) {
         val dao = CrashDatabase.getDatabase(applicationContext).crashDao()
         val now = System.currentTimeMillis()
         // 303 (v1.0.8) as refined by 339 (v1.0.9): the dedup window
@@ -297,6 +344,12 @@ class MonitorService : Service() {
         val signature = com.example.data.CrashSignature.signature(
             parsed.packageName, parsed.exceptionType, parsed.rawLog
         )
+        // 382 + 390 (v1.0.10): record the occurrence (insert AND
+        // repeat — a repeat IS an occurrence) for the day / 7-day
+        // counters, the "جديد" badge and the storm warning.
+        com.example.data.PreferencesManager.recordCrashOccurrence(
+            applicationContext, signature, com.example.BuildConfig.VERSION_CODE, now
+        )
         val candidates = dao.findRecentByPackageAndType(
             parsed.packageName, parsed.exceptionType, recentWindow
         )
@@ -306,7 +359,10 @@ class MonitorService : Service() {
             ) == signature
         }
         val diagnosis = DiagnosisEngine.diagnose(parsed.exceptionType, parsed.exceptionMessage, parsed.signal)
-        val appLabel = getAppLabel(parsed.packageName)
+        // 383 (v1.0.10): the stored rawLog carries the pre-crash
+        // context as a trailing section (the signature stops at
+        // its marker, so grouping is unaffected).
+        val storedRawLog = com.example.data.CrashMarkdown.withPreCrashLines(parsed.rawLog, parsed.preCrashLines)
 
         if (existing != null) {
             // 304 (v1.0.8): a repeat IS notified — the setting
@@ -318,9 +374,13 @@ class MonitorService : Service() {
             // 338 (v1.0.9): the repeat keeps the LONGER rawLog —
             // the original evidence is never replaced by a shorter
             // re-read (see CrashDedup.keepRawLog).
-            val keptRawLog = com.example.data.CrashDedup.keepRawLog(existing.rawLog, parsed.rawLog)
+            val keptRawLog = com.example.data.CrashDedup.keepRawLog(existing.rawLog, storedRawLog)
             dao.incrementRepeat(existing.id, now, keptRawLog)
-            showRepeatCrashNotification(appLabel, diagnosis.reasonAr, newCount, existing.id)
+            // v1.0.10 (`notified` wiring): mark the row notified
+            // only when the notification was actually posted.
+            if (showRepeatCrashNotification(appLabel, diagnosis.reasonAr, newCount, existing.id)) {
+                dao.markNotified(existing.id)
+            }
         } else {
             val entity = CrashEntity(
                 packageName = parsed.packageName,
@@ -332,22 +392,32 @@ class MonitorService : Service() {
                 diagnosisKey = diagnosis.key,
                 confidence = diagnosis.confidence,
                 repeatCount = 1,
-                rawLog = parsed.rawLog,
+                rawLog = storedRawLog,
                 notified = false
             )
             val insertedId = dao.insertCrash(entity)
             dao.trimOldCrashes()
-            showCrashNotification(appLabel, diagnosis.reasonAr, insertedId)
+            if (showCrashNotification(appLabel, diagnosis.reasonAr, insertedId)) {
+                dao.markNotified(insertedId)
+            }
         }
     }
 
+    // 449(a) (v1.0.10): app labels are cached (ConcurrentHashMap —
+    // handleParsedCrash runs on several IO coroutines at once).
+    // A label never changes for a package, so the cache needs no
+    // eviction; the fallback is the package name itself.
+    private val appLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun getAppLabel(packageName: String): String {
-        return try {
-            val pm = packageManager
-            val ai = pm.getApplicationInfo(packageName, 0)
-            pm.getApplicationLabel(ai).toString()
-        } catch (e: Exception) {
-            packageName
+        return appLabelCache.getOrPut(packageName) {
+            try {
+                val pm = packageManager
+                val ai = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(ai).toString()
+            } catch (e: Exception) {
+                packageName
+            }
         }
     }
 
@@ -394,12 +464,25 @@ class MonitorService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(MONITOR_STOPPED_NOTIFICATION_ID, notification)
+        // 443 (v1.0.10): the stopped notification is posted with a
+        // TAG ("monitor_stopped"), so its id lives in a separate
+        // namespace from the untagged crash notifications (which
+        // use crashId.toInt()). v1.0.9 used the bare fixed id 9001,
+        // and row ids grow forever (trimming keeps 100 rows but
+        // never resets the sequence) — after 9,001 recorded
+        // crashes a crash notification would have overwritten this
+        // one. With the tag, no crash id can collide with it, and
+        // a repeat stop still updates the one notification.
+        manager.notify("monitor_stopped", MONITOR_STOPPED_NOTIFICATION_ID, notification)
     }
 
-    private fun showCrashNotification(appLabel: String, reason: String, crashId: Long) {
+    // v1.0.10 (`notified` wiring): both crash-notification
+    // functions return whether the notification was actually
+    // posted, so the caller can mark the row notified — false
+    // when the user turned crash notifications off.
+    private fun showCrashNotification(appLabel: String, reason: String, crashId: Long): Boolean {
         val prefs = com.example.data.PreferencesManager.isNotifyCrashEnabled(this)
-        if (!prefs) return
+        if (!prefs) return false
         val intent = Intent(this, MainActivity::class.java).apply {
             action = "ACTION_CRASH_DETAIL"
             putExtra("CRASH_ID", crashId)
@@ -416,6 +499,7 @@ class MonitorService : Service() {
             .build()
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(crashId.toInt(), notification)
+        return true
     }
 
     // 304 (v1.0.8): the repeat notification. Same notification id
@@ -423,9 +507,9 @@ class MonitorService : Service() {
     // notification in place — a crash loop updates one notification,
     // it never stacks one per repeat. Honors the same setting as a
     // first crash: with notifications off, repeats stay silent too.
-    private fun showRepeatCrashNotification(appLabel: String, reason: String, repeatCount: Int, crashId: Long) {
+    private fun showRepeatCrashNotification(appLabel: String, reason: String, repeatCount: Int, crashId: Long): Boolean {
         val prefs = com.example.data.PreferencesManager.isNotifyCrashEnabled(this)
-        if (!prefs) return
+        if (!prefs) return false
         val intent = Intent(this, MainActivity::class.java).apply {
             action = "ACTION_CRASH_DETAIL"
             putExtra("CRASH_ID", crashId)
@@ -442,6 +526,7 @@ class MonitorService : Service() {
             .build()
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(crashId.toInt(), notification)
+        return true
     }
 
     private fun scanLast5Mins() {
@@ -472,6 +557,17 @@ class MonitorService : Service() {
         super.onDestroy()
         // 352 (v1.0.9): stop the timeout sweep first — it must not
         // deliver a crash after the destroy flush below.
+        // F3 (v1.0.10) — VERIFIED, no behavior change (parked
+        // hardening, per the v1.0.10 triage): cancel() is async,
+        // so a sweep cycle that already extracted crashes from the
+        // parser CAN still deliver them after this cancel. That is
+        // harmless by construction: extraction REMOVES crashes
+        // from the parser (flushAll / drainQueued), so the destroy
+        // flush below cannot re-issue them — no duplication — and
+        // a crash recorded moments after stop is a real crash
+        // worth recording. Awaiting the sweep (cancel + join)
+        // would buy nothing except a main-thread block in
+        // onDestroy, so it is documented here, not built.
         timeoutCheckJob?.cancel()
         timeoutCheckJob = null
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
@@ -509,7 +605,11 @@ class MonitorService : Service() {
         private const val TAG = "MonitorService"
         private const val CHANNEL_MONITOR = "monitor_channel"
         private const val CHANNEL_CRASH = "crash_channel"
-        // 335 (v1.0.9): fixed id for the monitoring-stopped notice.
+        // 335 (v1.0.9): id for the monitoring-stopped notice. The
+        // value itself (9001) no longer needs to dodge crash ids:
+        // since v1.0.10 (443) the notice is posted with the
+        // "monitor_stopped" TAG, a separate namespace from the
+        // untagged crash notifications.
         private const val MONITOR_STOPPED_NOTIFICATION_ID = 9001
 
         fun start(context: Context, targetPackage: String? = null) {

@@ -45,7 +45,18 @@ public class LogcatUserService extends ILogcatService.Stub {
     public synchronized void setTargetPackage(String packageName) {
         this.targetPackage = packageName;
         lineFilter.setTargetPackage(packageName);
-        activePids.clear();
+        // 441 (v1.0.10): this method is synchronized on `this`, but
+        // the live-stream and scan threads read activePids under
+        // `synchronized (activePids)` — two different locks on the
+        // same HashSet, and HashSet is not thread-safe: a clear()
+        // racing a contains() could throw ConcurrentModification-
+        // Exception or corrupt the set inside the user service.
+        // The clear now uses the SAME lock as every reader (and as
+        // updatePids below). The method-level `synchronized` stays:
+        // it serializes retargets against each other.
+        synchronized (activePids) {
+            activePids.clear();
+        }
         if (packageName != null && !packageName.isEmpty()) {
             updatePids();
         }
