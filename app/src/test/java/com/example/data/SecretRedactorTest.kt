@@ -395,8 +395,9 @@ class SecretRedactorTest {
     fun `QA-N5 value starting with Bearer still redacts`() {
         // The header guard vetoes only the scheme word
         // FOLLOWED BY WHITESPACE — `BearerToken123` (no space)
-        // redacts in full. Contrast `token=Bearer abc123`
-        // (scheme word + space), which still leaks by design.
+        // redacts in full. Contrast the scheme word + space
+        // shape, which the new step 4 claims instead (see
+        // the Bearer tests below).
         assertEquals(
             "token=<redacted-token>",
             SecretRedactor.redact("token=BearerToken123")
@@ -449,6 +450,138 @@ class SecretRedactorTest {
         assertEquals(
             "{\"name\": \"ali\", \"ok\": 1}",
             SecretRedactor.redact("{\"name\": \"ali\", \"ok\": 1}")
+        )
+    }
+
+    // ---- v1.0.13: Bearer scheme assignments (step 4) ----
+
+    @Test
+    fun `Bearer token assignment is redacted`() {
+        // A bare scheme word + space as the value of a
+        // non-Authorization secret name leaked: the header
+        // guard vetoes it in the assignment step and the
+        // header step only claims Authorization/auth names.
+        // The new step 4 claims it; the scheme word survives.
+        assertEquals(
+            "token=Bearer <redacted-token>",
+            SecretRedactor.redact("token=Bearer abc123")
+        )
+    }
+
+    @Test
+    fun `Basic token assignment is redacted`() {
+        assertEquals(
+            "token=Basic <redacted-token>",
+            SecretRedactor.redact("token=Basic xyz789")
+        )
+    }
+
+    @Test
+    fun `Bearer json quoted authorization is redacted`() {
+        // The quote blocks the header step and the guard
+        // vetoes the assignment step; step 4 carries the
+        // same quote handling as the assignment step.
+        assertEquals(
+            "{\"authorization\": \"Bearer <redacted-token>\"}",
+            SecretRedactor.redact("{\"authorization\": \"Bearer abc123\"}")
+        )
+    }
+
+    @Test
+    fun `Bearer auth_token assignment is redacted`() {
+        // Same defect: the header step cannot claim it
+        // (an underscore follows auth), the guard vetoes it.
+        assertEquals(
+            "auth_token=Bearer <redacted-token>",
+            SecretRedactor.redact("auth_token=Bearer abc123")
+        )
+    }
+
+    @Test
+    fun `Bearer json quoted token is redacted`() {
+        assertEquals(
+            "{\"token\": \"Bearer <redacted-token>\"}",
+            SecretRedactor.redact("{\"token\": \"Bearer abc123\"}")
+        )
+    }
+
+    @Test
+    fun `Bearer with no value redacts as a plain assignment`() {
+        // No word follows the scheme, so step 4 does not fire
+        // (it needs whitespace + a token); the assignment step
+        // redacts the bare scheme word as the value.
+        assertEquals(
+            "token=<redacted-token>",
+            SecretRedactor.redact("token=Bearer")
+        )
+    }
+
+    @Test
+    fun `Basic phrase under a secret key redacts only the first word`() {
+        // Accepted over-redaction, pinned: the step fires
+        // whenever a secret-named value starts with the
+        // English word Basic/Bearer followed by another word,
+        // and only that one word is hidden — the rest of the
+        // phrase survives. Here the hidden word is training;
+        // starts now survives. (RESEARCH §2.6 table prints
+        // training as surviving, which contradicts its own
+        // §2.7 worked example and the first-word rule — the
+        // regex and §2.7 agree, so the expectation follows
+        // them; see BUILD-1.0.13 §1.)
+        assertEquals(
+            "key=Basic <redacted-token> starts now",
+            SecretRedactor.redact("key=Basic training starts now")
+        )
+    }
+
+    @Test
+    fun `Bearer object value passes through untouched`() {
+        // Step 4 refuses a value starting with a brace, so
+        // the object passes through instead of being mangled
+        // the way the assignment step mangled it before the
+        // guard landed.
+        assertEquals(
+            "token=Bearer {\"value\": \"abc123\"}",
+            SecretRedactor.redact("token=Bearer {\"value\": \"abc123\"}")
+        )
+    }
+
+    @Test
+    fun `Bearer monkey assignment is untouched`() {
+        // Step 4 inherits the QA-N2 lookbehind: key preceded
+        // by a letter is blocked, so a glued name stays.
+        assertEquals(
+            "monkey=Bearer abc123",
+            SecretRedactor.redact("monkey=Bearer abc123")
+        )
+    }
+
+    // ---- v1.0.13: QA-N7b — object values pass through untouched ----
+
+    @Test
+    fun `QA-N7b object valued token passes through untouched`() {
+        // QA-N7 is PARKED: a nested object under a secret name
+        // is structured data, not a bare credential, and the
+        // proper fix is a JSON-aware pass in a future round.
+        // The guard pins the PARK as a clean leak: the object
+        // passes through untouched instead of being mangled.
+        val input = "{\"token\": {\"value\": \"abc123\"}}"
+        assertEquals(input, SecretRedactor.redact(input))
+    }
+
+    @Test
+    fun `QA-N7b unquoted object valued token passes through untouched`() {
+        val input = "token={\"value\": \"abc123\"}"
+        assertEquals(input, SecretRedactor.redact(input))
+    }
+
+    @Test
+    fun `QA-N7b brace inside a value still redacts`() {
+        // Guard pin: the lookahead fires ONLY at value start,
+        // so a brace in the middle of a value still redacts.
+        assertEquals(
+            "password=<redacted-token>}",
+            SecretRedactor.redact("password=p{ss}")
         )
     }
 }
