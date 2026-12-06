@@ -35,7 +35,16 @@ package com.example.data
  *    a value merely starting with Bearer/Basic (`BearerToken`)
  *    is NOT claimed here — the assignment step redacts it
  *    whole.
- * 4. Secret assignments (`token=...`, `session=...`, `auth=...`,
+ * 4. Secret assignments whose value is a bare Bearer/Basic scheme
+ *    word + token (`token=Bearer ...`, a JSON-quoted authorization
+ *    name with a Bearer value) — the assignment step's header guard
+ *    vetoes the scheme word + space, and the header step only claims
+ *    `Authorization`/`auth` names, so this step claims it; the
+ *    scheme word survives in the replacement, only the token is
+ *    replaced. A value merely starting with Bearer/Basic
+ *    (`BearerToken`) is NOT claimed here — the assignment step
+ *    redacts it whole.
+ * 5. Secret assignments (`token=...`, `session=...`, `auth=...`,
  *    `key=...`, `api_key: "..."`, `password = '...'`) — the name
  *    list matches step 2 (R4b fix round: the old list covered only
  *    5 names, so bare `session`/`auth`/`key` assignments leaked) —
@@ -54,15 +63,18 @@ package com.example.data
  *    value redacts in full.
  *    QA-N6 (v1.0.12): a name may carry an optional closing
  *    quote (`{"token": "..."}`) — one optional quote class
- *    inside group 1, so the quote survives in the replacement. The header guard
- *    still vetoes a bare scheme word + space, so
- *    `{"authorization": "Bearer abc123"}` still leaks (known
- *    residual, recorded in BUILD-1.0.12 §1).
- * 5. Card-like numbers: 15–19 consecutive digits, or 4 groups of 4
+ *    inside group 1, so the quote survives in the replacement.
+ *    The header guard still vetoes a bare scheme word + space;
+ *    the scheme-word shapes are claimed by step 4 instead
+ *    (v1.0.13). QA-N7b (v1.0.13): a value starting with a brace
+ *    is a nested object, not a scalar — the step refuses it, so
+ *    the object passes through untouched (QA-N7, parked) rather
+ *    than being mangled.
+ * 6. Card-like numbers: 15–19 consecutive digits, or 4 groups of 4
  *    digits separated by `-`/space → `<redacted-card>`. The plain
  *    form starts at 15 digits on purpose: a 13-digit run in a log
  *    is usually an epoch-millis timestamp, not a card.
- * 6. Phone numbers: a leading `+` with 8+ digits/spaces/dashes, or
+ * 7. Phone numbers: a leading `+` with 8+ digits/spaces/dashes, or
  *    a dashed 3-3-4 shape → `<redacted-phone>`.
  *
  * Deliberately NOT redacted (pinned by tests): package names,
@@ -106,6 +118,24 @@ object SecretRedactor {
         "((?:Authorization|auth)\\s*[:=]\\s*(?:Bearer|Basic)\\s+)\\S+",
         RegexOption.IGNORE_CASE
     )
+    // v1.0.13 step 4: a secret-named assignment whose value is a
+    // bare Bearer/Basic scheme word + token. The assignment
+    // step's header guard vetoes the scheme word + space, and
+    // AUTH_HEADER only claims Authorization/auth names, so
+    // neither step can claim these — this step does. Keep the
+    // name alternation in sync with SECRET_ASSIGNMENT (same
+    // list, including the duplicated secret/auth — do not tidy).
+    // The scheme word + whitespace sit inside group 1, so the
+    // scheme survives in the replacement and only the token is
+    // replaced; the whitespace is required, so a value merely
+    // starting with the scheme word is NOT claimed here. Same
+    // quote handling and lookbehind as the assignment step, and
+    // the same brace guard: a value starting with a brace is a
+    // nested object, not a scalar.
+    private val SCHEME_ASSIGNMENT = Regex(
+        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?(?:Bearer|Basic)\\s+)(?!\\{)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
+        RegexOption.IGNORE_CASE
+    )
     // The value stops at a quote, whitespace, comma, brace, `&`
     // (query separator), `<`/`>` (a `<redacted-...>` label from an
     // earlier step) or `;` — so an already-redacted URL param
@@ -119,7 +149,7 @@ object SecretRedactor {
     // (not as bare "token" leaving an "auth_" prefix), "sessionid"
     // before "session", "api_key" before "key".
     // QA-N1 + QA-N2 + R16 (v1.0.11) — one regex literal, three
-    // changes that must land together (see the KDoc step 4):
+    // changes that must land together (see the KDoc step 5):
     // - QA-N1: explicit `session[_-]?id`, `secret[_-]?key` and
     //   `authorization` forms, longest first; bare `session` /
     //   `secret` / `auth` are KEPT — dropping bare `session`
@@ -143,8 +173,14 @@ object SecretRedactor {
     //   ({"token": ...}) now matches, and the quote survives
     //   in `$1`. The lookbehind, the header guard and the
     //   value class are untouched.
+    // - QA-N7b (v1.0.13): one brace guard after the header
+    //   guard — a value starting with a brace is a nested
+    //   object, so the step refuses it instead of eating the
+    //   brace as a one-character value and mangling the
+    //   structure. A brace in the middle of a value still
+    //   redacts (the guard fires only at value start).
     private val SECRET_ASSIGNMENT = Regex(
-        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
+        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)(?!\\{)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
         RegexOption.IGNORE_CASE
     )
     private val CARD_GROUPED = Regex("\\b\\d{4}[- ]\\d{4}[- ]\\d{4}[- ]\\d{4}\\b")
@@ -160,6 +196,7 @@ object SecretRedactor {
         out = EMAIL.replace(out, "<redacted-email>")
         out = URL_SECRET_PARAM.replace(out, "$1<redacted-token>")
         out = AUTH_HEADER.replace(out, "$1<redacted-token>")
+        out = SCHEME_ASSIGNMENT.replace(out, "$1<redacted-token>")
         out = SECRET_ASSIGNMENT.replace(out, "$1<redacted-token>")
         out = CARD_GROUPED.replace(out, "<redacted-card>")
         out = CARD_PLAIN.replace(out, "<redacted-card>")
