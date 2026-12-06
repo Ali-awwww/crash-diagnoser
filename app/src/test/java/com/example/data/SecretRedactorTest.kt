@@ -584,4 +584,35 @@ class SecretRedactorTest {
             SecretRedactor.redact("password=p{ss}")
         )
     }
+
+    // ---- v1.0.14: QA-N7c — array values pass through untouched ----
+
+    @Test
+    fun `QA-N7c array valued token passes through untouched`() {
+        // QA-N7c (v1.0.14): the guard refuses a value starting
+        // with a bracket, so an array under a secret name passes
+        // through untouched instead of being mangled.
+        val input = "{\"token\": [\"abc123\", \"def456\"]}"
+        assertEquals(input, SecretRedactor.redact(input))
+    }
+
+    @Test
+    fun `QA-N7c unquoted array valued token passes through untouched`() {
+        val input = "token=[\"abc123\"]"
+        assertEquals(input, SecretRedactor.redact(input))
+    }
+
+    @Test
+    fun `QA-N7c numeric array passes through untouched`() {
+        val input = "{\"token\": [1, 2, 3]}"
+        assertEquals(input, SecretRedactor.redact(input))
+    }
+
+    @Test
+    fun `QA-N7c Bearer array value passes through untouched`() {
+        // Scheme step (step 4) guard pin: a Bearer value that
+        // starts with a bracket is an array, not a scalar.
+        val input = "token=Bearer [\"abc123\"]"
+        assertEquals(input, SecretRedactor.redact(input))
+    }
 }
