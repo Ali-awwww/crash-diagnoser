@@ -70,6 +70,7 @@ package com.example.data
  *    is a nested object, not a scalar — the step refuses it, so
  *    the object passes through untouched (QA-N7, parked) rather
  *    than being mangled.
+ *    QA-N7c (v1.0.14): the guard also refuses a bracket — an array value passes through untouched the same way.
  * 6. Card-like numbers: 15–19 consecutive digits, or 4 groups of 4
  *    digits separated by `-`/space → `<redacted-card>`. The plain
  *    form starts at 15 digits on purpose: a 13-digit run in a log
@@ -132,8 +133,9 @@ object SecretRedactor {
     // quote handling and lookbehind as the assignment step, and
     // the same brace guard: a value starting with a brace is a
     // nested object, not a scalar.
+    // QA-N7c (v1.0.14): the guard also refuses a bracket — an array value passes through untouched the same way.
     private val SCHEME_ASSIGNMENT = Regex(
-        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?(?:Bearer|Basic)\\s+)(?!\\{)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
+        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?(?:Bearer|Basic)\\s+)(?![{\\[])[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
         RegexOption.IGNORE_CASE
     )
     // The value stops at a quote, whitespace, comma, brace, `&`
@@ -179,8 +181,9 @@ object SecretRedactor {
     //   brace as a one-character value and mangling the
     //   structure. A brace in the middle of a value still
     //   redacts (the guard fires only at value start).
+    // - QA-N7c (v1.0.14): the guard also refuses a bracket — an array value passes through untouched the same way.
     private val SECRET_ASSIGNMENT = Regex(
-        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)(?!\\{)[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
+        "(?<![A-Za-z0-9])((?:access[_\\-]?token|auth[_\\-]?token|session[_\\-]?id|session|secret[_\\-]?key|secret|authorization|auth|api[_\\-]?key|token|key|password|passwd|secret|auth)[\"']?\\s*[:=]\\s*[\"']?)(?!(?:Bearer|Basic)\\s)(?![{\\[])[^\"'\\s,}&<>;]*[^\"'\\s,}&<>;.]",
         RegexOption.IGNORE_CASE
     )
     private val CARD_GROUPED = Regex("\\b\\d{4}[- ]\\d{4}[- ]\\d{4}[- ]\\d{4}\\b")
